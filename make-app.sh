@@ -33,7 +33,7 @@ swift build -c release
 
 APP=MacMoba.app
 BIN=.build/release/MacMoba
-VERSION=3.6
+VERSION=3.7
 
 # Which terminal engine a build defaults to.
 #
