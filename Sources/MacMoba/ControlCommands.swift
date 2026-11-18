@@ -33,6 +33,17 @@ extension AppState {
         }
     }
 
+    /// The off switch for everything short of typing: reading a terminal's
+    /// text and opening sessions or pages. On unless the user turns it off —
+    /// `object(forKey:)` because `bool(forKey:)` cannot tell unset from false.
+    private func refuseUnlessControlAllowed() -> ControlResponse? {
+        if UserDefaults.standard.object(forKey: "allowControlAccess") as? Bool ?? true {
+            return nil
+        }
+        return .failure("Reading screens and opening tabs from outside the app is "
+            + "disabled in MacMoba's Settings.")
+    }
+
     // MARK: - command table
 
     private func handleControl(_ request: ControlRequest) -> ControlResponse {
@@ -58,6 +69,7 @@ extension AppState {
             return .success(json: jsonString(items))
 
         case "open":
+            if let refusal = refuseUnlessControlAllowed() { return refusal }
             guard let name = request.args["session"], !name.isEmpty else {
                 return .failure("open needs a session name")
             }
@@ -77,11 +89,18 @@ extension AppState {
             // The browser-surface command: an agent opens a page in a real web
             // tab — optionally tunnelled through a named SSH session's SOCKS
             // proxy, which is how a page only a bastion can see gets shown.
+            if let refusal = refuseUnlessControlAllowed() { return refusal }
             guard unlocked else { return .failure("vault is locked") }
             guard var url = request.args["url"], !url.isEmpty else {
                 return .failure("open-url needs a URL")
             }
             if !url.contains("://") { url = "https://" + url }
+            // A web tab is for web pages. file:, javascript:, data: and the
+            // rest have no business arriving over a socket.
+            guard let scheme = URL(string: url)?.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                return .failure("open-url only opens http and https addresses")
+            }
             guard let window = windows.first else { return .failure("no window open") }
             var via: String?
             if let viaName = request.args["via"], !viaName.isEmpty {
@@ -102,15 +121,15 @@ extension AppState {
             return .success(json: jsonString(["opened": url]))
 
         case "send":
-            // The MCP server stamps agent-driven sends. Typing into the
-            // user's terminal is the one tool that acts AS the user at a
-            // shell, so it is opt-in — and the gate lives here, at the
-            // socket, where every client has to cross it, rather than in
-            // any one client.
-            if request.args["agent"] == "1",
-               !UserDefaults.standard.bool(forKey: "allowAgentTyping") {
-                return .failure("Agent typing is disabled. Enable "
-                    + "\u{201C}Allow agents to type into terminals\u{201D} "
+            // Typing into the user's terminal is the one command that acts
+            // AS the user at a shell, so it is opt-in. The gate covers every
+            // client, not only ones that announce themselves as agents: an
+            // agent that can run the MCP server can run `macmoba send` just
+            // as easily, and a gate keyed on a marker the caller chooses to
+            // send is not a gate.
+            if !UserDefaults.standard.bool(forKey: "allowAgentTyping") {
+                return .failure("Typing into terminals is disabled. Enable "
+                    + "\u{201C}Allow agents and scripts to type into terminals\u{201D} "
                     + "in MacMoba's Settings to permit it.")
             }
             guard let text = request.args["text"], !text.isEmpty else {
@@ -127,6 +146,7 @@ extension AppState {
             }
 
         case "read-screen":
+            if let refusal = refuseUnlessControlAllowed() { return refusal }
             switch resolvePane(request.args["tab"]) {
             case .failure(let message): return .failure(message)
             case .success(let pane):

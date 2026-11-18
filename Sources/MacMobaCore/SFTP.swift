@@ -209,18 +209,34 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
         let channelData = unwrapInboundIn(data)
         guard case .byteBuffer(var buf) = channelData.data, channelData.type == .channel else { return }
         accumulator?.writeBuffer(&buf)
-        parseFrames()
+        guard parseFrames() else {
+            // A length no real packet has. Waiting for it would mean buffering
+            // whatever the server cares to send, up to 4 GB, so stop here.
+            accumulator = nil
+            failAll(SFTPError.protocolError("server sent an oversized SFTP packet"))
+            context.close(promise: nil)
+            return
+        }
     }
 
-    private func parseFrames() {
+    /// OpenSSH refuses anything over 256 KB; this leaves room for servers that
+    /// are looser about directory listings without leaving it unbounded.
+    private static let maxPacketLength: UInt32 = 4 * 1024 * 1024
+
+    /// False when the stream is no longer a believable SFTP conversation.
+    private func parseFrames() -> Bool {
         while var acc = accumulator, acc.readableBytes >= 4 {
-            guard let length = acc.getInteger(at: acc.readerIndex, as: UInt32.self),
-                  acc.readableBytes >= 4 + Int(length) else { return }
+            guard let length = acc.getInteger(at: acc.readerIndex, as: UInt32.self) else {
+                return true
+            }
+            guard length <= Self.maxPacketLength else { return false }
+            guard acc.readableBytes >= 4 + Int(length) else { return true }
             acc.moveReaderIndex(forwardBy: 4)
-            guard var body = acc.readSlice(length: Int(length)) else { return }
+            guard var body = acc.readSlice(length: Int(length)) else { return true }
             accumulator = acc
             dispatch(&body)
         }
+        return true
     }
 
     private func dispatch(_ body: inout ByteBuffer) {
@@ -438,7 +454,8 @@ public final class SFTPClient {
                 items.append(contentsOf: batch)
             case .status(let code, let message):
                 if code == 1 { // EOF
-                    return items.filter { $0.name != "." && $0.name != ".." }
+                    // Also drops names carrying a path ("../x", "/etc/x").
+                    return items.filter { FileNameCheck.isSafeListedName($0.name) }
                 }
                 throw SFTPError.status(code: code, message: message)
             default:
@@ -509,6 +526,7 @@ public final class SFTPClient {
         defer { Task { try? await self.closeHandle(handle) } }
 
         FileManager.default.createFile(atPath: localURL.path, contents: nil)
+        DownloadQuarantine.mark(localURL)
         guard let file = FileHandle(forWritingAtPath: localURL.path) else {
             throw SFTPError.localFile("cannot write \(localURL.path)")
         }
@@ -617,6 +635,7 @@ public final class SFTPClient {
         let items = try await list(remotePath)
         for item in items {
             try Task.checkCancellation()
+            guard FileNameCheck.isSafeListedName(item.name) else { continue }
             let childRemote = Self.join(remotePath, item.name)
             let childLocal = localURL.appendingPathComponent(item.name)
             if item.isDirectory {

@@ -65,7 +65,7 @@ final class SessionKindTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let vault = Vault(fileURL: url)
-        var data = try vault.create(masterPassword: "hunter2")
+        var data = try vault.create(masterPassword: "hunter2-vault")
         data.sessions = [
             SessionConfig(id: "1", name: "box", host: "h", username: "u"),
             SessionConfig(id: "2", name: "screen", host: "h", port: 5900,
@@ -73,7 +73,7 @@ final class SessionKindTests: XCTestCase {
         ]
         try vault.save(data)
 
-        let loaded = try Vault(fileURL: url).unlock(masterPassword: "hunter2")
+        let loaded = try Vault(fileURL: url).unlock(masterPassword: "hunter2-vault")
         XCTAssertEqual(loaded.sessions.map(\.sessionKind), [.ssh, .vnc])
         XCTAssertEqual(loaded.sessions[1].proxyJump, "1")
     }

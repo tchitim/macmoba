@@ -587,6 +587,15 @@ static bool apply_command_line(MacMobaRDP *rdp, const char *host, int port,
                      "Could not apply the connection settings.");
         return false;
     }
+    if (security < 1 || security > 3) {
+        // "Negotiate" means the best of NLA and TLS, not anything at all.
+        // FreeRDP's own default also offers legacy RDP security, which has no
+        // server certificate to check: a machine in the middle only has to
+        // answer "RDP security only" to see the password go by. That layer is
+        // still there for old servers, but someone has to pick it by name.
+        (void)freerdp_settings_set_bool(rdp->context->settings, FreeRDP_RdpSecurity, FALSE);
+        (void)freerdp_settings_set_bool(rdp->context->settings, FreeRDP_UseRdpSecurityLayer, FALSE);
+    }
     return true;
 }
 
@@ -1175,8 +1184,13 @@ static UINT mm_cliprdr_send_local_file_descriptors(MacMobaRDP *rdp,
 
         WCHAR *wide = ConvertUtf8ToWCharAlloc(name, NULL);
         if (wide) {
-            wcsncpy(descriptors[i].cFileName, wide,
-                    ARRAYSIZE(descriptors[i].cFileName) - 1);
+            // WCHAR is 16 bits here and wchar_t is 32, so the libc wide-string
+            // calls must not touch it: wcsncpy wrote four bytes per character
+            // and ran off the end of the descriptor array. Copy by hand, in
+            // WCHAR units, leaving the terminator calloc already put there.
+            size_t limit = ARRAYSIZE(descriptors[i].cFileName) - 1;
+            for (size_t k = 0; k < limit && wide[k]; k++)
+                descriptors[i].cFileName[k] = wide[k];
             free(wide);
         }
 

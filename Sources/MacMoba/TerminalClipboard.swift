@@ -33,8 +33,17 @@ final class ClipboardPrefs: ObservableObject {
         didSet { UserDefaults.standard.set(warnMultilinePaste, forKey: "warnMultilinePaste") }
     }
 
+    /// Whether a program on the far end may put text on this Mac's clipboard
+    /// (OSC 52). tmux and vim rely on it, so it is on by default; what a remote
+    /// puts there is remembered and always confirmed before it is pasted back
+    /// into a shell — see `TerminalClipboard.confirmIfNeeded`.
+    @Published var remoteClipboardWrite: Bool {
+        didSet { UserDefaults.standard.set(remoteClipboardWrite, forKey: "remoteClipboardWrite") }
+    }
+
     private init() {
         let defaults = UserDefaults.standard
+        remoteClipboardWrite = defaults.object(forKey: "remoteClipboardWrite") as? Bool ?? true
         // All three default to on; `object(forKey:)` distinguishes "never set"
         // from "set to false", which `bool(forKey:)` cannot.
         copyOnSelect = defaults.object(forKey: "copyOnSelect") as? Bool ?? true
@@ -59,6 +68,24 @@ enum TerminalClipboard {
     static func write(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// The pasteboard change count left by the last remote (OSC 52) write, so
+    /// a paste can tell "the far end chose this text" from "I copied this".
+    private static var remoteWriteChangeCount: Int?
+
+    /// A program on the far end asked to set the clipboard (OSC 52).
+    static func writeFromRemote(_ content: Data) {
+        guard ClipboardPrefs.shared.remoteClipboardWrite,
+              content.count <= 1_000_000,
+              let text = String(data: content, encoding: .utf8) else { return }
+        write(text)
+        remoteWriteChangeCount = NSPasteboard.general.changeCount
+    }
+
+    /// True while the clipboard still holds what a remote program put there.
+    static var clipboardWasSetByRemote: Bool {
+        remoteWriteChangeCount == NSPasteboard.general.changeCount
     }
 
     static func clipboardText() -> String? {
@@ -157,7 +184,9 @@ enum TerminalClipboard {
         let opts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
         let urls = (pb.readObjects(forClasses: [NSURL.self], options: opts) as? [URL]) ?? []
         return "types=[\(types)] "
-            + "string=\(text.map { "\"\($0.prefix(120))\"" } ?? "nil") "
+            // Length only. The clipboard is where passwords travel, and this
+            // goes to a file.
+            + "string=\(text.map { "\($0.count) chars" } ?? "nil") "
             + "fileURLs=\(urls.map(\.lastPathComponent))"
     }
 
@@ -247,17 +276,26 @@ enum TerminalClipboard {
     static func confirmIfNeeded(_ text: String, window: NSWindow?,
                                 completion: @escaping (PasteChoice) -> Void) {
         let summary = PasteGuard.inspect(text)
-        guard ClipboardPrefs.shared.warnMultilinePaste, summary.needsConfirmation,
+        // Text a remote program put on the clipboard is the one paste that is
+        // not the user's own choice of words. If it would run anything — even
+        // a single line ending in Enter — ask, whatever the preference says:
+        // "print an escape sequence, wait for the next ⌘V" is otherwise a way
+        // to run a command in whichever shell is pasted into next.
+        let planted = clipboardWasSetByRemote
+            && (summary.needsConfirmation || text.contains("\n") || text.contains("\r"))
+        guard planted || (ClipboardPrefs.shared.warnMultilinePaste && summary.needsConfirmation),
               let window else {
             completion(.paste)
             return
         }
-        confirm(text, summary: summary, window: window, completion: completion)
+        confirm(text, summary: summary, planted: planted, window: window,
+                completion: completion)
     }
 
     private static func confirm(
         _ text: String,
         summary: PasteSummary,
+        planted: Bool = false,
         window: NSWindow,
         completion: @escaping (PasteChoice) -> Void
     ) {
@@ -269,12 +307,19 @@ enum TerminalClipboard {
         var info = summary.hasInteriorNewline
             ? "Each line runs as its own command as soon as it arrives.\n\n"
             : "Control characters are interpreted by the terminal, not the shell.\n\n"
+        if planted {
+            alert.messageText = "Paste text that a remote program put on the clipboard?"
+            info = "A program in a terminal set the clipboard, not you. Pasting it "
+                + "runs it as a command.\n\n"
+        }
         info += summary.preview
         alert.informativeText = info
         alert.addButton(withTitle: "Paste")
         alert.addButton(withTitle: "Paste as One Line")
         alert.addButton(withTitle: "Cancel")
-        alert.showsSuppressionButton = true
+        // No "don't warn me again" for planted text: that warning is not a
+        // preference.
+        alert.showsSuppressionButton = !planted
         alert.suppressionButton?.title = "Don’t warn me again"
 
         alert.beginSheetModal(for: window) { response in
@@ -464,8 +509,45 @@ final class ClipboardLocalTerminalView: LocalProcessTerminalView {
 ///
 ///     defaults write dev.macmoba.MacMoba ghosttyDebugLog -bool true
 enum PasteTrace {
+    /// How long the flag stays honoured after the app first sees it set. A
+    /// diagnostic switch flipped once with `defaults write` and then forgotten
+    /// would otherwise trace input for as long as the app is installed.
+    static let lifetime: TimeInterval = 24 * 3600
+
     static var enabled: Bool {
-        UserDefaults.standard.bool(forKey: "ghosttyDebugLog")
+        let defaults = UserDefaults.standard
+        guard defaults.bool(forKey: "ghosttyDebugLog") else {
+            if defaults.object(forKey: "ghosttyDebugLogSince") != nil {
+                defaults.removeObject(forKey: "ghosttyDebugLogSince")
+            }
+            return false
+        }
+        let now = Date().timeIntervalSince1970
+        let since = defaults.double(forKey: "ghosttyDebugLogSince")
+        if since == 0 {
+            defaults.set(now, forKey: "ghosttyDebugLogSince")
+            return true
+        }
+        if now - since > lifetime {
+            defaults.removeObject(forKey: "ghosttyDebugLog")
+            defaults.removeObject(forKey: "ghosttyDebugLogSince")
+            return false
+        }
+        return true
+    }
+
+    /// Append to a trace file that only this user can read.
+    static func append(_ data: Data, to url: URL) {
+        try? FileManager.default.createDirectory(at: SessionLogger.directory,
+                                                 withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            FileManager.default.createFile(atPath: url.path, contents: nil,
+                                           attributes: [.posixPermissions: 0o600])
+        }
+        guard let handle = try? FileHandle(forWritingTo: url) else { return }
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
     }
 
     /// Beside the session logs, because unified logging could not be relied
@@ -486,15 +568,7 @@ enum PasteTrace {
         let stamp = ISO8601DateFormatter().string(from: Date())
         let line = "\(stamp)  \(what)\n"
         guard let data = line.data(using: .utf8) else { return }
-        try? FileManager.default.createDirectory(at: SessionLogger.directory,
-                                                 withIntermediateDirectories: true)
-        if let handle = try? FileHandle(forWritingTo: logURL) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: logURL)
-        }
+        PasteTrace.append(data, to: logURL)
     }
 }
 
@@ -614,26 +688,44 @@ enum IMETrace {
         return unsafeBitCast(raw, to: CFString.self) as String
     }
 
+    /// The text an input method produced, for the trace.
+    ///
+    /// Printable ASCII is masked. This trace is about composition — which
+    /// kana, hanzi or dead-key result arrived, and when — and those are shown
+    /// in full. Plain Latin typing is what passwords are made of, and a
+    /// diagnostic file has no business holding it; that a key arrived, and how
+    /// many, is all the diagnosis needs.
     static func describe(_ string: Any) -> String {
         let text = (string as? NSAttributedString)?.string ?? (string as? String) ?? "?"
-        let scalars = text.unicodeScalars
-            .map { String(format: "U+%04X", $0.value) }
-            .joined(separator: " ")
-        return "\"\(text)\" (\(scalars))"
+        return masked(text)
+    }
+
+    static func masked(_ text: String) -> String {
+        var shown = "", scalars: [String] = []
+        for scalar in text.unicodeScalars {
+            if (0x21...0x7e).contains(scalar.value) {
+                shown.append("•")
+                scalars.append("ASCII")
+            } else {
+                shown.unicodeScalars.append(scalar)
+                scalars.append(String(format: "U+%04X", scalar.value))
+            }
+        }
+        return "\"\(shown)\" (\(scalars.joined(separator: " ")))"
+    }
+
+    /// A key code identifies the key as surely as the character does, so it
+    /// is only logged for keys that do not type printable ASCII.
+    static func keyCode(_ event: NSEvent) -> String {
+        let typesASCII = (event.characters ?? "").unicodeScalars
+            .contains { (0x21...0x7e).contains($0.value) }
+        return typesASCII ? "•" : "\(event.keyCode)"
     }
 
     static func log(_ what: String) {
         guard enabled else { return }
         let stamp = ISO8601DateFormatter().string(from: Date())
         guard let data = "\(stamp)  \(what)\n".data(using: .utf8) else { return }
-        try? FileManager.default.createDirectory(at: SessionLogger.directory,
-                                                 withIntermediateDirectories: true)
-        if let handle = try? FileHandle(forWritingTo: logURL) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? data.write(to: logURL)
-        }
+        PasteTrace.append(data, to: logURL)
     }
 }

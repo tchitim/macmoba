@@ -295,12 +295,35 @@ final class AppState: ObservableObject {
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(forName: NSWorkspace.willSleepNotification,
                            object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.handleWillSleep() }
+            MainActor.assumeIsolated {
+                self?.lockIfAskedTo()
+                self?.handleWillSleep()
+            }
+        }
+        // Fast user switching: someone else is at the keyboard now.
+        center.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification,
+                           object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lockIfAskedTo() }
+        }
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("com.apple.screenIsLocked"),
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lockIfAskedTo() }
         }
         center.addObserver(forName: NSWorkspace.didWakeNotification,
                            object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleDidWake() }
         }
+    }
+
+    /// The opt-in auto-lock. A vault that only ever locks by hand stays open
+    /// for as long as the app runs, which on a laptop is days: every password
+    /// decrypted in memory, every session a click away for whoever is next at
+    /// the screen. Off by default because locking drops every connection.
+    private func lockIfAskedTo() {
+        guard unlocked, UserDefaults.standard.bool(forKey: "lockVaultWithScreen") else { return }
+        lockVault()
     }
 
     private func handleWillSleep() {
@@ -395,6 +418,7 @@ final class AppState: ObservableObject {
         self.knownHosts = knownHosts
         hostKeyVerification = Self.makeHostKeyVerification(
             store: knownHosts, prompter: HostKeyPrompter(store: knownHosts))
+        ScratchFiles.sweepLeftovers()
         observeSleepWake()
         startAppearanceObserver()
         startControlServer()
@@ -418,7 +442,7 @@ final class AppState: ObservableObject {
             unlocked = true
             updateStoredPassword(masterPassword, remember: rememberForTouchID)
         } catch VaultError.weakPassword {
-            lastError = "Master password must be at least 4 characters."
+            lastError = "Master password must be at least \(Vault.minimumPasswordLength) characters."
         } catch {
             lastError = "Could not create vault: \(error)"
         }

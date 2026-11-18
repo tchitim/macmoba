@@ -7,6 +7,7 @@
 
 import AppKit
 import Foundation
+import MacMobaCore
 import UniformTypeIdentifiers
 
 /// One file the remote session is offering.
@@ -58,6 +59,7 @@ final class RDPFileTransfers {
     /// never has to be held in memory.
     func download(_ file: RDPRemoteFile, to url: URL) async throws {
         FileManager.default.createFile(atPath: url.path, contents: nil)
+        DownloadQuarantine.mark(url)
         guard let handle = try? FileHandle(forWritingTo: url) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -166,6 +168,15 @@ enum RDPFileClipboard {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.writeObjects(urls as [NSURL])
         return true
+    }
+
+    /// True when whatever is on the pasteboard was marked by its source as not
+    /// for clipboard tools: the nspasteboard.org markers password managers set.
+    static func isConfidential(_ board: NSPasteboard) -> Bool {
+        let markers: Set<String> = ["org.nspasteboard.ConcealedType",
+                                    "org.nspasteboard.TransientType",
+                                    "com.agilebits.onepassword"]
+        return (board.types ?? []).contains { markers.contains($0.rawValue) }
     }
 
     /// Absolute paths of files on the pasteboard, newline separated for the C

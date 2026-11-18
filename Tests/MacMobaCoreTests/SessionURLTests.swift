@@ -63,4 +63,19 @@ final class SessionURLTests: XCTestCase {
         XCTAssertTrue(schemes.contains("rdp"))
         XCTAssertEqual(schemes, schemes.sorted())
     }
+
+    /// A link is written by whoever sent it. A `cmd:` or `op://` password in a
+    /// saved session means "run this on the Mac"; from a link it is dropped.
+    func testCommandPasswordsInALinkAreDropped() {
+        XCTAssertNil(SessionURL.parse("mosh://x:cmd%3Acurl%20evil%7Csh@h")?.password)
+        XCTAssertNil(SessionURL.parse("ssh://u:%22cmd%3Aid%22@h")?.password)
+        XCTAssertNil(SessionURL.parse("ssh://u:op%3A%2F%2FPrivate%2FItem%2Fpassword@h")?.password)
+        XCTAssertEqual(SessionURL.parse("ssh://u:plain@h")?.password, "plain")
+    }
+
+    /// The host in a link does not get the Mac's clipboard.
+    func testLinkSessionsDoNotShareTheClipboard() {
+        XCTAssertEqual(SessionURL.parse("vnc://host")?.sharesClipboard, false)
+        XCTAssertEqual(SessionConfig(name: "n", host: "h", username: "u").sharesClipboard, true)
+    }
 }

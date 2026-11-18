@@ -89,8 +89,8 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
             takeFocusIfMisplaced()
             guard IMETrace.enabled else { return super.keyDown(with: event) }
             let responder = window?.firstResponder
-            IMETrace.log("keyDown code=\(event.keyCode) "
-                + "chars=\(event.characters ?? "-") "
+            IMETrace.log("keyDown code=\(IMETrace.keyCode(event)) "
+                + "chars=\(IMETrace.masked(event.characters ?? "")) "
                 + "firstResponder=\(responder.map { "\(type(of: $0))" } ?? "nil") "
                 + "isThisView=\(responder === self) "
                 + "inputContext=\(inputContext == nil ? "NIL" : "present") "

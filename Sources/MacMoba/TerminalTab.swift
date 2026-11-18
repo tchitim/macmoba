@@ -61,6 +61,9 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         box.onSendComplete = { [weak self] name in
             DispatchQueue.main.async { self?.postStatus("ZMODEM: sent \(name).") }
         }
+        box.onOffer = { [weak self] in
+            DispatchQueue.main.async { self?.confirmZModemReceive() }
+        }
         return box
     }()
 
@@ -155,14 +158,20 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
             return
         }
         let display = X11Forwarding.defaultRemoteDisplay
-        let cookie = X11Local.cookie()
+        // The remote is handed a stand-in cookie; the tunnel swaps in the real
+        // one on this side, so the real one is never typed into the far end.
+        let standIn = X11AuthSwap.makeStandIn()
+        let swap = X11Local.cookie().flatMap {
+            X11AuthSwap(standInHex: standIn, realHex: $0)
+        }
         let connectionAtSend = connection
         Task {
             do {
                 let route = try await resolvedRoute()
                 let cfg = X11Forwarding.remoteForwardConfig(sessionId: config.id, display: display)
                 let forward = try await RemoteForward.start(
-                    config: cfg, session: route.config, hostKeys: app?.hostKeyVerification)
+                    config: cfg, session: route.config, hostKeys: app?.hostKeyVerification,
+                    x11Auth: swap)
                 await MainActor.run {
                     // A reconnect may have replaced the connection while we set
                     // up; only drive the shell that asked for this.
@@ -171,7 +180,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
                         return
                     }
                     self.x11Forward = forward
-                    let setup = X11Forwarding.remoteSetup(display: display, cookieHex: cookie)
+                    let setup = X11Forwarding.remoteSetup(
+                        display: display, cookieHex: swap == nil ? nil : standIn)
                     self.connection?.write(Data((setup + "\n").utf8))
                 }
             } catch {
@@ -391,6 +401,32 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// The remote announced a ZMODEM download. The announcement is only four
+    /// bytes of output — a `cat`ed file or a login banner can carry them — so
+    /// nothing is received until the user says so, with Cancel as the default.
+    @MainActor
+    private func confirmZModemReceive() {
+        let answer: (Bool) -> Void = { [weak self] accept in
+            guard let self else { return }
+            self.zmodemBox.answerOffer(accept: accept) { [weak self] out in
+                self?.connection?.write(Data(out))
+            }
+            if !accept { self.postStatus("ZMODEM: download declined.") }
+        }
+        guard let window = engine.engineView.window else { answer(false); return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Receive files over ZMODEM?"
+        alert.informativeText = "\(config.name) is offering to send files (a remote "
+            + "“sz”). They will be saved to your Downloads folder.\n\n"
+            + "If you did not start a download, choose Cancel."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Receive")
+        alert.beginSheetModal(for: window) { response in
+            answer(response == .alertSecondButtonReturn)
+        }
+    }
+
     /// Write the files a ZMODEM download delivered into ~/Downloads.
     @MainActor
     private func saveZModemFiles(_ files: [ZModemReceiver.ReceivedFile]) {
@@ -398,9 +434,14 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         var saved: [String] = []
         for file in files {
             guard let dir else { continue }
-            let safe = file.name.replacingOccurrences(of: "/", with: "_")
-            let url = dir.appendingPathComponent(safe)
-            do { try file.data.write(to: url); saved.append(safe) } catch {}
+            // The name is the sender's. It becomes one path component, and it
+            // never replaces a file that is already there.
+            let url = ZModemBox.freshURL(in: dir, forRemoteName: file.name)
+            do {
+                try file.data.write(to: url, options: .withoutOverwriting)
+                DownloadQuarantine.mark(url)
+                saved.append(url.lastPathComponent)
+            } catch {}
         }
         if saved.isEmpty {
             postStatus("ZMODEM: transfer finished but nothing could be saved.", isError: true)
@@ -643,10 +684,7 @@ extension TerminalTab {
         }
 
         engine.engineOnClipboardCopy = { content in
-            if let str = String(data: content, encoding: .utf8) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(str, forType: .string)
-            }
+            TerminalClipboard.writeFromRemote(content)
         }
 
         // Terminal bell -> macOS notification, so a long-running command can
@@ -859,6 +897,55 @@ final class ZModemBox: @unchecked Sendable {
     private var remoteReceiverWaiting = false
     var onComplete: (([ZModemReceiver.ReceivedFile]) -> Void)?
     var onSendComplete: ((String) -> Void)?
+    /// A download was announced and is waiting for `answerOffer`.
+    var onOffer: (() -> Void)?
+    /// The announcement, kept until the user answers; nil when none is pending.
+    private var offer: [UInt8]?
+    /// After a refusal the sender may announce again before it sees the cancel;
+    /// those repeats are dropped rather than asked about a second time.
+    private var declinedUntil = Date.distantPast
+
+    /// The user's answer to `onOffer`. Accepting starts the receiver on the
+    /// kept announcement; refusing tells the sender to abort (ZMODEM's cancel:
+    /// a run of CAN, then backspaces to wipe them from a shell's input line).
+    func answerOffer(accept: Bool, write: ([UInt8]) -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        guard let pending = offer else { return }
+        offer = nil
+        tail = []
+        guard accept else {
+            declinedUntil = Date().addingTimeInterval(15)
+            write([UInt8](repeating: 0x18, count: 8) + [UInt8](repeating: 0x08, count: 8))
+            return
+        }
+        guard sender == nil, receiver == nil else { return }
+        let r = ZModemReceiver()
+        receiver = r
+        let response = r.feed(pending)
+        if !response.isEmpty { write(response) }
+    }
+
+    /// Where a received file goes: `name` reduced to a single safe path
+    /// component, numbered if that name is already taken.
+    static func freshURL(in directory: URL, forRemoteName name: String) -> URL {
+        var safe = String(name.unicodeScalars.map { scalar -> Character in
+            (scalar == "/" || scalar == ":" || scalar.value < 0x20 || scalar.value == 0x7F)
+                ? "_" : Character(scalar)
+        })
+        // No hidden files, and never "." or "..".
+        while safe.hasPrefix(".") { safe.removeFirst() }
+        if safe.isEmpty { safe = "zmodem-download" }
+        let base = (safe as NSString).deletingPathExtension
+        let ext = (safe as NSString).pathExtension
+        var candidate = directory.appendingPathComponent(safe)
+        var n = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let numbered = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
+            candidate = directory.appendingPathComponent(numbered)
+            n += 1
+        }
+        return candidate
+    }
 
     /// Begin sending a file: launch the remote receiver with `rz`, then start the
     /// ZMODEM sender. Inbound bytes are routed to it until it signs off.
@@ -906,11 +993,14 @@ final class ZModemBox: @unchecked Sendable {
         // of the previous chunk in case it straddles a read boundary.
         let combined = tail + bytes
         if let idx = ZModem.receiveTriggerIndex(in: combined) {
-            let r = ZModemReceiver()
-            receiver = r
-            let response = r.feed(Array(combined[idx...]))
-            if !response.isEmpty { write(response) }
+            // Nothing is received, and nothing is answered, on the remote's
+            // say-so alone: the announcement is kept and the user is asked.
+            // The sender waits (and re-announces) in the meantime.
             tail = []
+            if Date() < declinedUntil { return true }
+            let alreadyAsking = offer != nil
+            offer = Array(combined[idx...])
+            if !alreadyAsking { onOffer?() }
             return true
         }
         // An idle stream carrying ZRINIT means someone started `rz` by hand.

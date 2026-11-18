@@ -313,6 +313,8 @@ public enum FTPProtocol {
             .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "\r")) }
             .filter { !$0.isEmpty }
             .compactMap { isMLSD ? parseMLSD($0) : parseUnixListing($0, now: now) }
+            // One path component each: no entry may steer a download elsewhere.
+            .filter { FileNameCheck.isSafeListedName($0.name) }
     }
 
     /// Which extensions a FEAT reply advertised, upper-cased.

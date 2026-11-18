@@ -300,6 +300,14 @@ public actor FTPClient {
 
     @discardableResult
     private func sendCommand(_ command: String) async throws -> FTPProtocol.Reply {
+        // A command is one line. A file name with a line break in it would
+        // otherwise end this command early and start another of its author's
+        // choosing — DELE, SITE CHMOD, anything — on the user's login.
+        guard !command.unicodeScalars.contains(where: {
+            $0 == "\r" || $0 == "\n" || $0 == "\0"
+        }) else {
+            throw FTPError.protocolError("a name with a line break cannot be sent over FTP")
+        }
         guard let data = (command + "\r\n").data(using: .utf8) else {
             throw FTPError.protocolError("cannot encode \(command)")
         }
@@ -503,6 +511,7 @@ public actor FTPClient {
     ) async throws {
         let total = try? await size(remotePath)
         FileManager.default.createFile(atPath: localURL.path, contents: nil)
+        DownloadQuarantine.mark(localURL)
         guard let file = FileHandle(forWritingAtPath: localURL.path) else {
             throw FTPError.localFile("cannot write \(localURL.path)")
         }
@@ -559,7 +568,7 @@ public actor FTPClient {
         try FileManager.default.createDirectory(at: localURL, withIntermediateDirectories: true)
         for item in try await list(remotePath) {
             try Task.checkCancellation()
-            guard !item.isSymlink else { continue }
+            guard !item.isSymlink, FileNameCheck.isSafeListedName(item.name) else { continue }
             let remote = FTPProtocol.join(remotePath, item.name)
             let local = localURL.appendingPathComponent(item.name)
             if item.isDirectory {
@@ -583,11 +592,15 @@ public actor FTPClient {
         // the normal case when a transfer is repeated.
         _ = try? await mkdir(remotePath)
         let contents = try FileManager.default.contentsOfDirectory(
-            at: localURL, includingPropertiesForKeys: [.isDirectoryKey])
+            at: localURL, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         for url in contents {
             try Task.checkCancellation()
-            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?
-                .isDirectory ?? false
+            let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            // A link is not part of the folder: following one would upload
+            // whatever it points at — ~/.ssh, say — because a folder someone
+            // handed you happened to contain it. SFTP skips them too.
+            if values?.isSymbolicLink == true { continue }
+            let isDirectory = values?.isDirectory ?? false
             let remote = FTPProtocol.join(remotePath, url.lastPathComponent)
             if isDirectory {
                 try await uploadDirectory(localURL: url, to: remote) { name, done, total in

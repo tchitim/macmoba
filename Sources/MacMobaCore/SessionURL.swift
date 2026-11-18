@@ -48,11 +48,17 @@ public enum SessionURL {
         let user = comps.user ?? ""
         // A password in the URL is convenience, not security; keep it if given
         // but never require it.
-        let password = comps.password
+        //
+        // A URL password is only ever a LITERAL. `cmd:…` and `op://…` mean "run
+        // this on the Mac" when they sit in a saved session, and a link is
+        // written by whoever sent it — honoring one would let a clicked link
+        // run a shell command. Such a password is dropped, not passed on.
+        var password = comps.password
+        if let pw = password, SecretReference.parse(pw).isReference { password = nil }
         // vnc://host/2  — some clients put the display number in the path.
         let name = user.isEmpty ? host : "\(user)@\(host)"
 
-        return SessionConfig(
+        var config = SessionConfig(
             name: name,
             host: host,
             port: port,
@@ -60,5 +66,9 @@ public enum SessionURL {
             authType: "password",
             password: (password?.isEmpty == false) ? password : nil,
             kind: kind.rawValue)
+        // The host in a link is not one the user chose and saved, so it does
+        // not get to read or replace the Mac's clipboard.
+        config.shareClipboard = false
+        return config
     }
 }

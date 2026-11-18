@@ -175,11 +175,16 @@ final class WindowState: ObservableObject {
     /// session changes. On-connect commands re-run on reconnect, which is
     /// exactly right here — a dropped follow should resume following.
     func openFollow(base: SessionConfig, path: String) {
+        guard let command = FollowCommand.command(path: path) else {
+            app.lastError = "This file's name contains control characters, so it "
+                + "cannot be followed safely."
+            return
+        }
         var transient = base
         transient.id = UUID().uuidString      // its own tab, not the browser's
         transient.name = "Follow: \((path as NSString).lastPathComponent)"
         transient.kind = SessionKind.ssh.rawValue
-        transient.onConnectCommands = FollowCommand.command(path: path)
+        transient.onConnectCommands = command
         // tmux would keep the tail alive past this tab, defeating "close the
         // tab, stop following"; force it off on the transient copy.
         transient.useTmux = nil

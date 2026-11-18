@@ -5,6 +5,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @AppStorage("allowAgentTyping") private var allowAgentTyping = false
+    @AppStorage("allowControlAccess") private var allowControlAccess = true
+    @AppStorage("lockVaultWithScreen") private var lockWithScreen = false
     @EnvironmentObject var app: AppState
     @ObservedObject private var clipboard = ClipboardPrefs.shared
     @State private var logPath = SessionLogger.directory.path
@@ -37,13 +39,30 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Section("Agents") {
-                Toggle("Allow agents to type into terminals",
+            Section("Vault") {
+                Toggle("Lock the vault when the screen locks or the Mac sleeps",
+                       isOn: $lockWithScreen)
+                Text("Locking disconnects every session and forgets the decrypted "
+                     + "passwords until you unlock again, so it is off unless you "
+                     + "turn it on.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Agents & scripting") {
+                Toggle("Allow agents and scripts to read screens and open tabs",
+                       isOn: $allowControlAccess)
+                Text("Covers the macmoba command and MCP clients "
+                     + "(\u{201C}claude mcp add macmoba -- macmoba mcp\u{201D}): "
+                     + "reading a terminal's text, opening a saved session, "
+                     + "opening a web tab. Terminal text can hold secrets, and "
+                     + "it is written by the far end.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Allow agents and scripts to type into terminals",
                        isOn: $allowAgentTyping)
-                Text("Lets an MCP client (\u{201C}claude mcp add macmoba -- "
-                     + "macmoba mcp\u{201D}) use the send_text tool. Reading "
-                     + "tabs and screens is always allowed; typing acts as "
-                     + "you at a shell, so it is off until you turn it on.")
+                Text("Covers \u{201C}macmoba send\u{201D} and the MCP send_text "
+                     + "tool alike. Typing acts as you at a shell, so it is off "
+                     + "until you turn it on.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -125,6 +144,11 @@ struct SettingsView: View {
                 Text("With the warning off, a paste containing newlines runs each "
                      + "line as its own command the moment it arrives. "
                      + "⇧⌘V pastes joined into a single line.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Toggle("Let remote programs set the clipboard", isOn: $clipboard.remoteClipboardWrite)
+                Text("tmux and vim use this to copy to your Mac. Text placed this way "
+                     + "is always confirmed before it is pasted into a terminal.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

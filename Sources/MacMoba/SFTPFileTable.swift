@@ -97,7 +97,7 @@ struct SFTPFileTable: NSViewRepresentable {
             name.lineBreakMode = .byTruncatingMiddle
             name.translatesAutoresizingMaskIntoConstraints = false
             let detail = NSTextField(labelWithString:
-                item.isDirectory ? "" : Self.sizeFormatter.string(fromByteCount: Int64(item.size)))
+                item.isDirectory ? "" : Self.sizeFormatter.string(fromByteCount: Int64(clamping: item.size)))
             detail.font = .systemFont(ofSize: 10)
             detail.textColor = .secondaryLabelColor
             detail.translatesAutoresizingMaskIntoConstraints = false

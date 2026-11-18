@@ -254,7 +254,7 @@ claude mcp add macmoba -- macmoba mcp
 Six tools: `list_tabs` and `read_screen` (read-only, always allowed),
 `open_session`, `open_url`, `notify`, and `send_text`. Typing into your
 terminal acts as you at a shell, so `send_text` stays disabled until you turn
-on **Allow agents to type into terminals** in Settings — and the gate sits in
+on **Allow agents and scripts to type into terminals** in Settings — and the gate sits in
 the app at the socket, where every client has to cross it, not in any one
 client.
 

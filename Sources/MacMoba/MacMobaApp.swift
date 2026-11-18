@@ -19,23 +19,54 @@ final class MacMobaAppDelegate: NSObject, NSApplicationDelegate {
     static weak var window: WindowState?
     private static var pending: [URL] = []
 
+    func applicationWillTerminate(_ notification: Notification) {
+        // Copies of remote files made for previews and edits do not outlive
+        // the app.
+        ScratchFiles.removeAll()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         Self.pending.append(contentsOf: urls)
         Self.drainPending()
     }
 
     static func drainPending() {
-        guard let app, let window, !pending.isEmpty else { return }
+        // Nothing from outside opens while the vault is locked: the links wait
+        // and are handled when the user unlocks.
+        guard let app, let window, app.unlocked, !pending.isEmpty else { return }
         let urls = pending
         pending.removeAll()
         for url in urls {
             if url.pathExtension.lowercased() == "rdp" {
                 RDPFileImport.open(url, into: app, window: window)
-            } else {
+            } else if let config = SessionURL.parse(url), confirmLink(config) {
                 // ssh://, rdp://, vnc://… connect as a transient session.
-                window.openURL(url)
+                window.openTab(for: config)
             }
         }
+    }
+
+    /// A link is somebody else's choice of host. Clicking one in a browser, a
+    /// mail or a chat must not dial out on its own — a telnet:// or vnc:// link
+    /// has no host-key prompt in the way — so every link is shown and confirmed
+    /// first, with Cancel as the default.
+    private static func confirmLink(_ config: SessionConfig) -> Bool {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        let kind = config.sessionKind.rawValue.uppercased()
+        alert.messageText = "Open this \(kind) connection?"
+        var lines = ["A link asked MacMoba to connect to:",
+                     "\(config.username.isEmpty ? "" : config.username + "@")"
+                     + "\(config.host):\(config.port)"]
+        if config.password?.isEmpty == false {
+            lines.append("The link carries a password, which will be sent to this host.")
+        }
+        lines.append("Only continue if you trust where the link came from.")
+        alert.informativeText = lines.joined(separator: "\n\n")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Connect")
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }
 
@@ -346,6 +377,8 @@ struct RootView: View {
                 didRestore = true
                 window.restoreWorkspace()
             }
+            // Links and files that arrived while locked were held back.
+            if unlocked { MacMobaAppDelegate.drainPending() }
         }
         .onAppear {
             // A .rdp double-clicked in the Finder can reach the delegate

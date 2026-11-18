@@ -95,12 +95,22 @@ public final class ExpectMachine {
     public let steps: [ExpectStep]
     private var buffer = ""
     private(set) public var index = 0
+    /// How long a step may wait for its prompt. A sequence is a login script:
+    /// if the prompt it is waiting for has not come by now it is not coming,
+    /// and an armed step would otherwise answer the next thing that happens to
+    /// print "Password:" — a sudo prompt, a file being read — with a stored
+    /// secret, minutes or hours later.
+    public let stepTimeout: TimeInterval
+    private var waitingSince: Date?
+    /// True once the sequence gave up waiting rather than finishing.
+    private(set) public var timedOut = false
 
-    public init(steps: [ExpectStep]) {
+    public init(steps: [ExpectStep], stepTimeout: TimeInterval = 60) {
         self.steps = steps
+        self.stepTimeout = stepTimeout
     }
 
-    public var isComplete: Bool { index >= steps.count }
+    public var isComplete: Bool { timedOut || index >= steps.count }
 
     /// Feed newly-received output. Returns the strings to send in response, in
     /// order — usually zero or one, but more if several prompts arrived in the
@@ -108,7 +118,14 @@ public final class ExpectMachine {
     /// the next step starts looking at what came after, and the same prompt
     /// text can't satisfy two steps.
     @discardableResult
-    public func feed(_ chunk: String) -> [String] {
+    public func feed(_ chunk: String, at now: Date = Date()) -> [String] {
+        let since = waitingSince ?? now
+        waitingSince = since
+        if !isComplete, now.timeIntervalSince(since) > stepTimeout {
+            timedOut = true
+            buffer = ""
+            return []
+        }
         buffer += chunk
         var sends: [String] = []
         while !isComplete {
@@ -116,6 +133,7 @@ public final class ExpectMachine {
             guard let matchEnd = matchEnd(of: step, in: buffer) else { break }
             sends.append(step.send)
             index += 1
+            waitingSince = now
             buffer = String(buffer[matchEnd...])
         }
         // Keep the buffer from growing without bound while waiting for a prompt

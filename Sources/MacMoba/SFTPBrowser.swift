@@ -94,8 +94,9 @@ final class SFTPBrowserModel: ObservableObject {
     func quickLook(_ item: SFTPItem) {
         guard let client, !item.isDirectory else { return }
         let remote = join(path, item.name)
-        let localURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macmoba-ql-\(UUID().uuidString)")
+        // Removed at quit: the preview window reads the copy for as long as
+        // it is open, and nothing says when that ends.
+        let localURL = ScratchFiles.makeDirectory(prefix: "macmoba-ql-")
             .appendingPathComponent(item.name)
         busy = true
         Task {
@@ -170,6 +171,9 @@ final class SFTPBrowserModel: ObservableObject {
     func close() {
         editWatchTimer?.invalidate()
         editWatchTimer = nil
+        for session in editSessions.values {
+            ScratchFiles.remove(session.localURL.deletingLastPathComponent())
+        }
         editSessions.removeAll()
         for transfer in transfers where transfer.isRunning { transfer.cancel() }
         // Detached from this call: closing an FTP session sends QUIT, and the
@@ -227,9 +231,7 @@ final class SFTPBrowserModel: ObservableObject {
             openInEditor(existing.localURL)
             return
         }
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("macmoba-edit-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = ScratchFiles.makeDirectory(prefix: "macmoba-edit-")
         let local = dir.appendingPathComponent(item.name)
 
         startTransfer(.download, name: item.name, total: item.size) { [weak self] transfer in
@@ -249,6 +251,9 @@ final class SFTPBrowserModel: ObservableObject {
     }
 
     func stopEditing(_ remotePath: String) {
+        if let session = editSessions[remotePath] {
+            ScratchFiles.remove(session.localURL.deletingLastPathComponent())
+        }
         editSessions[remotePath] = nil
         if editSessions.isEmpty {
             editWatchTimer?.invalidate()
@@ -863,7 +868,7 @@ struct SFTPBrowserView: View {
                 }
                 Spacer()
                 if !item.isDirectory {
-                    Text(Self.sizeFormatter.string(fromByteCount: Int64(item.size)))
+                    Text(Self.sizeFormatter.string(fromByteCount: Int64(clamping: item.size)))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

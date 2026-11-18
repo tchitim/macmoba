@@ -188,7 +188,9 @@ public final class ZModemReceiver {
         let rest = String(decoding: data[(nul + 1)...], as: UTF8.self)
         // First field of the rest is the size in bytes.
         if let sizeField = rest.split(whereSeparator: { $0 == " " || $0 == "\0" }).first {
-            expectedSize = Int(sizeField)
+            // The sender's number, so only a sane one is believed: a negative
+            // size reached `prefix` and stopped the app.
+            expectedSize = Int(sizeField).flatMap { $0 >= 0 ? $0 : nil }
         }
     }
 

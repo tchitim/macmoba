@@ -62,7 +62,10 @@ final class HooksInstallTests: XCTestCase {
             XCTAssertEqual(cmds.count, 1, "\(event): \(cmds)")
             XCTAssertTrue(cmds[0].contains("agent-event"), cmds[0])
             XCTAssertTrue(cmds[0].contains("--event \(event)"), cmds[0])
-            XCTAssertTrue(cmds[0].hasPrefix("/"), "command must be an absolute path: \(cmds[0])")
+            // Quoted, so a path with a space in it stays one word, and
+            // absolute, so it does not depend on where install was run from.
+            XCTAssertTrue(cmds[0].hasPrefix("'/"), "command must be a quoted absolute path: \(cmds[0])")
+            XCTAssertTrue(cmds[0].contains("macmoba-cli' agent-event"), cmds[0])
         }
     }
 

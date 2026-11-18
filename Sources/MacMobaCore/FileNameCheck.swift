@@ -44,6 +44,18 @@ public enum FileNameCheck {
         return nil
     }
 
+    /// Is a name a SERVER put in a directory listing safe to join onto a path?
+    ///
+    /// A listing entry is one path component. A server that answers with
+    /// "../../.zshenv" or "/etc/x" is not describing a child of the folder — it
+    /// is steering where a download gets written on this Mac. No real file
+    /// system can hold such a name, so the entry is dropped at the listing,
+    /// before any download, sync, preview or drag can see it.
+    public static func isSafeListedName(_ name: String) -> Bool {
+        if name.isEmpty || name == "." || name == ".." { return false }
+        return !name.unicodeScalars.contains { $0 == "/" || $0.value == 0 }
+    }
+
     /// What to actually use, once accepted: the trimmed form.
     public static func cleaned(_ rawName: String) -> String {
         rawName.trimmingCharacters(in: .whitespaces)

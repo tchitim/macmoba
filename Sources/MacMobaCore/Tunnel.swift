@@ -29,6 +29,40 @@ final class SSHDataCodec: ChannelDuplexHandler {
     }
 }
 
+/// Sits on the SSH side of an X11 tunnel and runs `X11AuthSwap` over the start
+/// of the stream: the connection's opening packet is held until it is whole,
+/// checked, and passed on carrying the real cookie — or the channel is closed.
+final class X11AuthSwapHandler: ChannelInboundHandler {
+    typealias InboundIn = ByteBuffer
+    typealias InboundOut = ByteBuffer
+
+    private var swap: X11AuthSwap
+    private var done = false
+
+    init(swap: X11AuthSwap) { self.swap = swap }
+
+    func channelRead(context: ChannelHandlerContext, data: NIOAny) {
+        if done {
+            context.fireChannelRead(data)
+            return
+        }
+        var buf = unwrapInboundIn(data)
+        let bytes = buf.readBytes(length: buf.readableBytes) ?? []
+        switch swap.feed(bytes) {
+        case .needMore:
+            return
+        case .forward(let out):
+            done = true
+            var outBuf = context.channel.allocator.buffer(capacity: out.count)
+            outBuf.writeBytes(out)
+            context.fireChannelRead(wrapInboundOut(outBuf))
+        case .refuse:
+            done = true
+            context.close(promise: nil)
+        }
+    }
+}
+
 /// Pairs two channels: everything read on one side is written to the other.
 /// All channels run on the shared single-threaded loop, but writes are still
 /// marshalled through the partner's event loop for safety.
@@ -237,7 +271,8 @@ public final class RemoteForward {
     public static func start(
         config: TunnelConfig,
         session: SessionConfig,
-        hostKeys: HostKeyVerification? = nil
+        hostKeys: HostKeyVerification? = nil,
+        x11Auth: X11AuthSwap? = nil
     ) async throws -> RemoteForward {
         precondition(config.type == "remote", "RemoteForward requires type == remote")
         let privateKey = try SSHConnection.loadPrivateKey(session)
@@ -255,8 +290,13 @@ public final class RemoteForward {
                 return child.eventLoop.makeFailedFuture(SSHError.invalidChannelType)
             }
             let (sshGlue, localGlue) = GlueHandler.matchedPair()
+            // A fresh copy of the swap per connection: each X client opens
+            // with its own setup packet.
+            var handlers: [ChannelHandler] = [SSHDataCodec()]
+            if let x11Auth { handlers.append(X11AuthSwapHandler(swap: x11Auth)) }
+            handlers.append(sshGlue)
             return child.setOption(ChannelOptions.allowRemoteHalfClosure, value: true).flatMap {
-                child.pipeline.addHandlers([SSHDataCodec(), sshGlue])
+                child.pipeline.addHandlers(handlers)
             }.map {
                 ClientBootstrap(group: SSHRuntime.group)
                     .channelInitializer { $0.pipeline.addHandler(localGlue) }

@@ -60,9 +60,14 @@ public enum X11Forwarding {
     }
 
     /// Commands to run on the remote once connected: point DISPLAY at the
-    /// tunnelled port, and (if we have the Mac's cookie) authorise it so the
-    /// remote app is allowed to connect. `xauth` failures are swallowed — a
-    /// trusted setup may not need it.
+    /// tunnelled port, and authorise it with `cookieHex` so the remote app is
+    /// allowed to connect. `xauth` failures are swallowed — a trusted setup
+    /// may not need it.
+    ///
+    /// `cookieHex` must be a stand-in made by `X11AuthSwap.makeStandIn()`,
+    /// never the Mac's own cookie: this text is typed into the remote shell,
+    /// where it lands in scrollback, history and the remote's .Xauthority, and
+    /// the real cookie is the key to every window on this Mac's X server.
     public static func remoteSetup(display: Int, cookieHex: String?) -> String {
         var lines = ["export DISPLAY=\(displayString(display))"]
         if let cookieHex, !cookieHex.isEmpty {
@@ -71,6 +76,100 @@ public enum X11Forwarding {
             lines.append("(xauth add \(displayString(display)) MIT-MAGIC-COOKIE-1 \(cookieHex) 2>/dev/null || true)")
         }
         return lines.joined(separator: "\n")
+    }
+}
+
+/// Swaps a stand-in cookie for the real one in the first packet of an X11
+/// connection — what `ssh -X` does, and for the same reason: the remote end is
+/// given a cookie that is only worth something through this one tunnel, while
+/// the Mac's real cookie never leaves the Mac.
+///
+/// An X client opens with: byte order (1), pad (1), protocol major/minor (2+2),
+/// auth name length (2), auth data length (2), pad (2), then the name and the
+/// data, each padded to a multiple of four. Feed it bytes as they arrive.
+public struct X11AuthSwap: Sendable {
+    public enum Outcome: Equatable, Sendable {
+        /// The opening packet is not complete yet; nothing to forward.
+        case needMore
+        /// Forward these bytes; everything after them passes through untouched.
+        case forward([UInt8])
+        /// Not the stand-in cookie. Drop the connection.
+        case refuse
+    }
+
+    public static let protocolName = "MIT-MAGIC-COOKIE-1"
+    /// No honest opening packet is anywhere near this long.
+    static let maxSetupBytes = 4096
+
+    private let standIn: [UInt8]
+    private let real: [UInt8]
+    private var buffer: [UInt8] = []
+
+    /// Nil if either cookie is not valid, non-empty hex.
+    public init?(standInHex: String, realHex: String) {
+        guard let standIn = Self.bytes(fromHex: standInHex),
+              let real = Self.bytes(fromHex: realHex) else { return nil }
+        self.standIn = standIn
+        self.real = real
+    }
+
+    /// 16 random bytes as hex — the same shape as a real cookie.
+    public static func makeStandIn() -> String {
+        var generator = SystemRandomNumberGenerator()
+        return (0..<16).map { _ in
+            String(format: "%02x", UInt8.random(in: 0...255, using: &generator))
+        }.joined()
+    }
+
+    public mutating func feed(_ bytes: [UInt8]) -> Outcome {
+        buffer += bytes
+        guard buffer.count >= 12 else { return .needMore }
+        let bigEndian: Bool
+        switch buffer[0] {
+        case 0x42: bigEndian = true     // 'B'
+        case 0x6c: bigEndian = false    // 'l'
+        default: return .refuse
+        }
+        func length(at offset: Int) -> Int {
+            let a = Int(buffer[offset]), b = Int(buffer[offset + 1])
+            return bigEndian ? (a << 8) | b : (b << 8) | a
+        }
+        func padded(_ n: Int) -> Int { (n + 3) & ~3 }
+        let nameLength = length(at: 6), dataLength = length(at: 8)
+        let dataStart = 12 + padded(nameLength)
+        let total = dataStart + padded(dataLength)
+        guard total <= Self.maxSetupBytes else { return .refuse }
+        guard buffer.count >= total else { return .needMore }
+
+        let name = Array(buffer[12..<(12 + nameLength)])
+        let data = Array(buffer[dataStart..<(dataStart + dataLength)])
+        guard name == Array(Self.protocolName.utf8), data == standIn else { return .refuse }
+
+        var out = Array(buffer[0..<dataStart])
+        let realLength = UInt16(real.count)
+        let lengthBytes = bigEndian
+            ? [UInt8(realLength >> 8), UInt8(realLength & 0xff)]
+            : [UInt8(realLength & 0xff), UInt8(realLength >> 8)]
+        out[8] = lengthBytes[0]
+        out[9] = lengthBytes[1]
+        out += real
+        out += [UInt8](repeating: 0, count: padded(real.count) - real.count)
+        out += buffer[total...]
+        buffer = []
+        return .forward(out)
+    }
+
+    static func bytes(fromHex hex: String) -> [UInt8]? {
+        let digits = Array(hex.utf8)
+        guard !digits.isEmpty, digits.count % 2 == 0, digits.count <= 512 else { return nil }
+        var out: [UInt8] = []
+        out.reserveCapacity(digits.count / 2)
+        for i in stride(from: 0, to: digits.count, by: 2) {
+            guard let byte = UInt8(String(decoding: digits[i..<(i + 2)], as: UTF8.self),
+                                   radix: 16) else { return nil }
+            out.append(byte)
+        }
+        return out
     }
 }
 

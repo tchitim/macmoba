@@ -112,13 +112,13 @@ final class SessionDuplicateTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let vault = Vault(fileURL: url)
-        var data = try vault.create(masterPassword: "hunter2")
+        var data = try vault.create(masterPassword: "hunter2-vault")
         let original = session()
         data.sessions = [original, SessionDuplicate.copy(of: original,
                                                          existingNames: [original.name])]
         try vault.save(data)
 
-        let loaded = try Vault(fileURL: url).unlock(masterPassword: "hunter2")
+        let loaded = try Vault(fileURL: url).unlock(masterPassword: "hunter2-vault")
         XCTAssertEqual(loaded.sessions.count, 2)
         XCTAssertEqual(loaded.sessions[1].name, "web-server copy")
         XCTAssertEqual(loaded.sessions[1].password, "hunter2")

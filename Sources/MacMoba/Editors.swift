@@ -32,6 +32,7 @@ struct SessionEditView: View {
     @State private var fixedWidth = 1920
     @State private var fixedHeight = 1080
     @State private var useAllDisplays = false
+    @State private var shareClipboard = true
     @State private var ftpSecurity: FTPSecurity = .plain
     @State private var webURL = ""
     @State private var hostOverridesText = ""
@@ -134,7 +135,7 @@ struct SessionEditView: View {
          passphrase, group, proxyJump, kind.rawValue, domain,
          rdpSecurity.rawValue, sharedFolders.joined(separator: "|"),
          displayMode.rawValue, String(fixedWidth), String(fixedHeight),
-         String(useAllDisplays), ftpSecurity.rawValue, webURL, credentialRef,
+         String(useAllDisplays), String(shareClipboard), ftpSecurity.rawValue, webURL, credentialRef,
          colorTag.rawValue, tagsText, notes, onConnectCommands, expectText,
          hostOverridesText,
          String(x11Forwarding), String(useTmux), tmuxSession, fallbackHostsText, String(serialBaud),
@@ -425,6 +426,14 @@ struct SessionEditView: View {
                 TextField("Domain", text: $domain,
                           prompt: Text("(none — or use DOMAIN\\user above)"))
             }
+            if kind == .rdp || kind == .vnc {
+                Toggle("Share clipboard", isOn: $shareClipboard)
+                Text("While connected, what you copy on this Mac is sent to the "
+                     + "remote computer, and what is copied there replaces this "
+                     + "Mac's clipboard. Turn off for a computer you do not trust.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         if kind.authenticatesOverSSH && !usesSharedLogin {
             Section("Authentication") {
@@ -693,6 +702,7 @@ struct SessionEditView: View {
         sharedFolders = s.sharedFolders ?? []
         displayMode = s.displayMode
         useAllDisplays = s.rdpUseAllDisplays ?? false
+        shareClipboard = s.sharesClipboard
         ftpSecurity = s.ftpSecurity
         webURL = s.webURL ?? ""
         hostOverridesText = s.hostOverrides ?? ""
@@ -817,6 +827,8 @@ struct SessionEditView: View {
             ? onConnectCommands : nil
         let expectSteps = isTerminal ? ExpectStep.parseLines(expectText) : []
         config.expectSequence = expectSteps.isEmpty ? nil : expectSteps
+        // Only stored when turned off, so existing sessions' JSON is unchanged.
+        config.shareClipboard = ((kind == .rdp || kind == .vnc) && !shareClipboard) ? false : nil
         let sshLike = kind == .ssh || kind == .mosh
         config.x11Forwarding = (sshLike && x11Forwarding) ? true : nil
         config.useTmux = (kind == .ssh && useTmux) ? true : nil

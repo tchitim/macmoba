@@ -86,4 +86,14 @@ final class VaultTests: XCTestCase {
         let reread = try Vault(fileURL: url).unlock(masterPassword: "correct-horse")
         XCTAssertEqual(reread.sessions[0].name, "swift-modified")
     }
+
+    func testNewVaultRefusesAShortPassword() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("vault-short-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertThrowsError(try Vault(fileURL: url).create(masterPassword: "seven77")) { error in
+            XCTAssertEqual(error as? VaultError, .weakPassword)
+        }
+        XCTAssertNoThrow(try Vault(fileURL: url).create(masterPassword: "eight888"))
+    }
 }

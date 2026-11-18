@@ -161,12 +161,16 @@ final class RDPTab: NSObject, ObservableObject, Identifiable {
         case .tls: securityCode = 2
         case .rdp: securityCode = 3
         }
-        macmoba_rdp_set_clipboard_callback(rdp, onClipboard, onClipboardImage)
-        macmoba_rdp_set_file_callbacks(rdp, onFileList, onFileChunk)
-        fileTransfers.requestRange = { [weak self] requestId, index, offset, length in
-            guard let self, let client = self.rdp else { return false }
-            return macmoba_rdp_request_file_range(OpaquePointer(client), requestId,
-                                                  index, offset, length)
+        // With sharing off nothing is registered and nothing is ever offered:
+        // the server's clipboard is ignored and the Mac's never leaves.
+        if config.sharesClipboard {
+            macmoba_rdp_set_clipboard_callback(rdp, onClipboard, onClipboardImage)
+            macmoba_rdp_set_file_callbacks(rdp, onFileList, onFileChunk)
+            fileTransfers.requestRange = { [weak self] requestId, index, offset, length in
+                guard let self, let client = self.rdp else { return false }
+                return macmoba_rdp_request_file_range(OpaquePointer(client), requestId,
+                                                      index, offset, length)
+            }
         }
 
         // Shared folders become redirected drives. The C strings must outlive
@@ -197,7 +201,7 @@ final class RDPTab: NSObject, ObservableObject, Identifiable {
         }
         if !ok {
             fail("Could not start the RDP connection.")
-        } else {
+        } else if config.sharesClipboard {
             startWatchingPasteboard()
         }
     }
@@ -228,6 +232,10 @@ final class RDPTab: NSObject, ObservableObject, Identifiable {
         // the flag was consumed by the user's *next* copy instead, silently
         // dropping it.
         pasteboardCount = board.changeCount
+        // Password managers mark what they copy as concealed or transient
+        // (nspasteboard.org) precisely so that clipboard tools leave it alone.
+        // Such a copy stays on this Mac instead of going to the server.
+        guard !RDPFileClipboard.isConfidential(board) else { return }
         let client = OpaquePointer(rdp)
         // Files first: a Finder copy also puts the file's name on as text, and
         // sending the name instead of the file is never what was meant.
@@ -293,6 +301,7 @@ final class RDPTab: NSObject, ObservableObject, Identifiable {
         stagingTask?.cancel()
         stagingTask = Task { @MainActor in
             guard let directory = RDPFileClipboard.makeStagingDirectory() else { return }
+            ScratchFiles.adopt(directory)
             var written: [URL] = []
             for file in files {
                 if Task.isCancelled { return }
@@ -808,11 +817,17 @@ enum RDPCertificatePrompt {
         }
 
         alert.informativeText += "\n\n" + details
+        if case .changed = reason {
+            // The one prompt where Return must not mean yes: a changed
+            // certificate is what an interception looks like, and the default
+            // button is what a hand already on the keyboard presses.
+            alert.addButton(withTitle: "Cancel")
+            let proceed = alert.addButton(withTitle: "Connect Anyway")
+            proceed.hasDestructiveAction = true
+            return alert.runModal() == .alertSecondButtonReturn
+        }
         alert.addButton(withTitle: "Connect")
         alert.addButton(withTitle: "Cancel")
-        if #available(macOS 11.0, *) {
-            if case .changed = reason { alert.buttons.first?.hasDestructiveAction = true }
-        }
         return alert.runModal() == .alertFirstButtonReturn
     }
 }
@@ -1231,17 +1246,29 @@ struct RDPPaneView: View {
 /// decoding and encoding, rather than hand-rolling BITMAPINFOHEADER parsing.
 enum RDPClipboardImage {
     private static let fileHeaderSize = 14
+    /// Larger than any screenshot; small enough to decode without a struggle.
+    private static let maxDIBBytes = 256 * 1024 * 1024
 
     static func image(fromDIB dib: Data) -> NSImage? {
-        guard dib.count > 4 else { return nil }
+        // Every number below comes from the server. Sizes are worked out in
+        // 64 bits and checked against the data actually received, because a
+        // header that lies about its length must produce "no image", not an
+        // arithmetic trap that takes the app down.
+        guard dib.count > 4, dib.count <= maxDIBBytes else { return nil }
+        let dib = Data(dib)   // rebase: a slice's indices need not start at 0
+        let headerSize = dib.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+        let pixelOffset = UInt64(fileHeaderSize) + UInt64(headerSize)
+            + paletteBytes(dib, headerSize)
+        guard headerSize >= 12, pixelOffset <= UInt64(dib.count + fileHeaderSize) else {
+            return nil
+        }
         var bmp = Data(capacity: dib.count + fileHeaderSize)
         bmp.append(contentsOf: [0x42, 0x4D])                       // "BM"
         appendUInt32(&bmp, UInt32(dib.count + fileHeaderSize))     // file size
         appendUInt32(&bmp, 0)                                      // reserved
         // Pixel data starts after the file header, the info header, and any
         // palette. The info header's own size field says how long it is.
-        let headerSize = dib.prefix(4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
-        appendUInt32(&bmp, UInt32(fileHeaderSize) + headerSize + paletteBytes(dib, headerSize))
+        appendUInt32(&bmp, UInt32(pixelOffset))
         bmp.append(dib)
         return NSImage(data: bmp)
     }
@@ -1258,7 +1285,7 @@ enum RDPClipboardImage {
 
     /// Palette size for the indexed formats. True-colour DIBs have none, but
     /// getting this wrong shifts every pixel, so it is worth computing.
-    private static func paletteBytes(_ dib: Data, _ headerSize: UInt32) -> UInt32 {
+    private static func paletteBytes(_ dib: Data, _ headerSize: UInt32) -> UInt64 {
         guard headerSize >= 40, dib.count >= 16 else { return 0 }
         let bitCount = dib.subdata(in: 14..<16).withUnsafeBytes {
             $0.loadUnaligned(as: UInt16.self)
@@ -1269,7 +1296,7 @@ enum RDPClipboardImage {
             used = dib.subdata(in: 32..<36).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
         }
         if used == 0 { used = 1 << UInt32(bitCount) }
-        return used * 4
+        return UInt64(used) * 4
     }
 
     private static func appendUInt32(_ data: inout Data, _ value: UInt32) {

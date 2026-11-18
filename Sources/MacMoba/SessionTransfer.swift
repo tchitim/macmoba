@@ -27,7 +27,8 @@ enum SessionTransfer {
         let choice = NSAlert()
         choice.messageText = "Export \(data.sessions.count) sessions?"
         choice.informativeText =
-            "Passwords and key passphrases are left out unless you choose to include them. "
+            "Passwords, key passphrases and expect-sequence answers are left out unless "
+            + "you choose to include them. "
             + "An export that includes them is always encrypted with a password you set."
         choice.addButton(withTitle: "Export Without Passwords")
         choice.addButton(withTitle: "Include Passwords…")
@@ -45,6 +46,23 @@ enum SessionTransfer {
                 confirming: true)
             else { return }
             password = entered
+        }
+
+        // "Without passwords" is a promise about the password fields. Say
+        // what free text still goes into the readable file before it is written.
+        let leftovers = SessionExport.readableLeftovers(in: data)
+        if !includeSecrets, !leftovers.isEmpty {
+            let notice = NSAlert()
+            notice.messageText = "This file will be readable by anyone who gets it"
+            notice.informativeText =
+                "Passwords, key passphrases and the answers in expect sequences are "
+                + "left out. Still included as plain text: "
+                + leftovers.joined(separator: " and ")
+                + ". If any of those contain a token or password, cancel and use "
+                + "Include Passwords, which encrypts the whole file."
+            notice.addButton(withTitle: "Export")
+            notice.addButton(withTitle: "Cancel")
+            guard notice.runModal() == .alertFirstButtonReturn else { return }
         }
 
         let panel = NSSavePanel()
@@ -113,6 +131,16 @@ enum SessionTransfer {
                 : "\n\nThis export carries no passwords, so new sessions will need "
                 + "theirs filled in (existing passwords are kept)."
 
+            // What the file would set in motion, spelled out: a count says
+            // nothing about a session that runs a command or changes host.
+            func cautionNote(_ result: SessionImport.Result) -> String {
+                guard !result.cautions.isEmpty else { return "" }
+                let shown = result.cautions.prefix(8).map { "• " + $0 }
+                let more = result.cautions.count > 8
+                    ? ["• …and \(result.cautions.count - 8) more."] : []
+                return "\n\nCheck before importing:\n" + (shown + more).joined(separator: "\n")
+            }
+
             let confirm = NSAlert()
             let chosen: SessionImport.Result
             if updating.updated > 0 {
@@ -122,6 +150,8 @@ enum SessionTransfer {
                 confirm.informativeText =
                     "This file has \(additive.added) new item(s) and \(updating.updated) "
                     + "update(s) to sessions you already have." + secretsNote
+                    + cautionNote(updating)
+                if !updating.cautions.isEmpty { confirm.alertStyle = .warning }
                 confirm.addButton(withTitle: "Add & Update")
                 confirm.addButton(withTitle: "Add New Only")
                 confirm.addButton(withTitle: "Cancel")
@@ -139,7 +169,8 @@ enum SessionTransfer {
                 confirm.messageText = "Import \(additive.added) items?"
                 var detail = "\(additive.added) new to add"
                 if additive.skipped > 0 { detail += ", \(additive.skipped) already here and left alone" }
-                detail += "." + secretsNote
+                detail += "." + secretsNote + cautionNote(additive)
+                if !additive.cautions.isEmpty { confirm.alertStyle = .warning }
                 confirm.informativeText = detail
                 confirm.addButton(withTitle: "Import")
                 confirm.addButton(withTitle: "Cancel")

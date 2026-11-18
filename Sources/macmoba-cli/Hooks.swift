@@ -45,10 +45,26 @@ enum Hooks {
     /// from stdin for the message text; MACMOBA_TAB (exported into MacMoba's
     /// local terminals) tells it which tab the agent lives in.
     private static func hookCommand(event: String) -> String {
-        let cli = CommandLine.arguments[0].hasPrefix("/")
-            ? CommandLine.arguments[0]
-            : FileManager.default.currentDirectoryPath + "/" + CommandLine.arguments[0]
-        return "\(cli) agent-event --source claude --event \(event)"
+        "\(shellQuoted(executablePath())) agent-event --source claude --event \(event)"
+    }
+
+    /// Where this binary really is. `argv[0]` is only what the caller typed:
+    /// run from PATH it is the bare word "macmoba", and gluing the current
+    /// directory onto that pointed the hook at a file that does not exist —
+    /// or at whatever someone later puts there, to be run on every agent event.
+    static func executablePath() -> String {
+        if let url = Bundle.main.executableURL {
+            return url.resolvingSymlinksInPath().path
+        }
+        let arg = CommandLine.arguments[0]
+        return arg.hasPrefix("/") ? arg
+            : URL(fileURLWithPath: arg).standardizedFileURL.path
+    }
+
+    /// The hook is a shell command line, so a path with a space or a quote in
+    /// it has to be quoted or it becomes several words.
+    static func shellQuoted(_ path: String) -> String {
+        "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
     private static func installClaude() -> Never {

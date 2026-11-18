@@ -8,7 +8,11 @@ struct VaultGateView: View {
     @EnvironmentObject var app: AppState
     @State private var password = ""
     @State private var confirm = ""
-    @AppStorage("touchIDUnlock") private var touchIDEnabled = true
+    // Opt-in: it puts the master password in the login keychain, where this
+    // build can only guard it with a check the app itself runs (see
+    // BiometricUnlock). Someone who already set it up keeps it — the default
+    // only applies while the preference has never been touched.
+    @AppStorage("touchIDUnlock") private var touchIDEnabled = BiometricUnlock.hasStoredPassword
     @State private var autoPrompted = false
     @FocusState private var focused: Bool
 
@@ -59,6 +63,9 @@ struct VaultGateView: View {
                 Toggle("Remember in Keychain for Touch ID unlock", isOn: $touchIDEnabled)
                     .toggleStyle(.checkbox)
                     .font(.callout)
+                    .help("Stores the master password in your login keychain. "
+                        + "Touch ID is checked by MacMoba before it reads it; "
+                        + "the keychain itself does not require it.")
             }
 
             if canOfferTouchID {

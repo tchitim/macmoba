@@ -242,6 +242,14 @@ public struct SessionConfig: Codable, Equatable, Identifiable, Sendable {
     /// locally (via a remote forward; needs XQuartz). Optional, back-compat.
     public var x11Forwarding: Bool?
 
+    /// Whether an RDP or VNC session shares the clipboard with the remote, in
+    /// both directions. nil means on, the long-standing behaviour; false keeps
+    /// what is copied on this Mac away from the server (and the server's
+    /// clipboard away from this Mac). Optional, back-compat.
+    public var shareClipboard: Bool?
+
+    public var sharesClipboard: Bool { shareClipboard ?? true }
+
     /// The serial line settings for a serial session, parsed with sensible
     /// defaults (9600 8N1).
     public var serialSettings: SerialSettings {
@@ -390,10 +398,10 @@ public enum RDPSecurity: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public var detail: String {
         switch self {
-        case .negotiate: return "Let the server choose. Right for almost everything."
+        case .negotiate: return "Let the server choose between NLA and TLS. Right for almost everything."
         case .nla: return "Force Network Level Authentication — what modern Windows expects."
         case .tls: return "TLS without NLA, for servers with NLA turned off."
-        case .rdp: return "Legacy RDP encryption, for very old servers."
+        case .rdp: return "Legacy RDP encryption, for very old servers. The server's identity is not checked."
         }
     }
 }
@@ -571,6 +579,12 @@ public final class Vault {
     private var salt: Data?
     private var data: VaultData?
 
+    /// The floor for a NEW vault. Unlocking never checks it, so a vault made
+    /// with a shorter password still opens. The file is all an attacker needs
+    /// for an offline guess, and the scrypt cost below is fixed by the format
+    /// shared with the Electron version, so length is where the margin is.
+    public static let minimumPasswordLength = 8
+
     private static let scryptN = 16384
     private static let scryptR = 8
     private static let scryptP = 1
@@ -589,7 +603,9 @@ public final class Vault {
     @discardableResult
     public func create(masterPassword: String) throws -> VaultData {
         guard status == .none else { throw VaultError.alreadyExists }
-        guard masterPassword.count >= 4 else { throw VaultError.weakPassword }
+        guard masterPassword.count >= Self.minimumPasswordLength else {
+            throw VaultError.weakPassword
+        }
         let salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
         self.key = try Self.deriveKey(password: masterPassword, salt: salt)
         self.salt = salt

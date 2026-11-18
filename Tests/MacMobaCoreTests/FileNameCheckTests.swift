@@ -73,4 +73,37 @@ final class FileNameCheckTests: XCTestCase {
     func testTrimmingIsAppliedBeforeTheClashCheck() {
         XCTAssertNotNil(FileNameCheck.rejection(for: " taken.txt ", existing: ["taken.txt"]))
     }
+
+    // MARK: - names a server lists
+
+    func testListedNamesThatCarryAPathAreUnsafe() {
+        for bad in ["", ".", "..", "../x", "../../.zshenv", "/etc/passwd", "a/b", "a\u{0}b"] {
+            XCTAssertFalse(FileNameCheck.isSafeListedName(bad), bad)
+        }
+        for good in ["a", ".zshenv", "..hidden", "my file.txt", "a\\b", "…"] {
+            XCTAssertTrue(FileNameCheck.isSafeListedName(good), good)
+        }
+    }
+
+    /// An FTP listing is the server's text; an entry naming a path is dropped.
+    func testFTPListingDropsEntriesThatCarryAPath() {
+        let mlsd = "type=file;size=1; ../../.zshenv\r\ntype=file;size=1; ok.txt\r\n"
+            + "type=dir; /etc\r\n"
+        XCTAssertEqual(FTPProtocol.parseListing(mlsd, isMLSD: true).map(\.name), ["ok.txt"])
+        let list = "-rw-r--r-- 1 u g 1 Jan  1 00:00 ../.zshenv\r\n"
+            + "-rw-r--r-- 1 u g 1 Jan  1 00:00 ok.txt\r\n"
+        XCTAssertEqual(FTPProtocol.parseListing(list, isMLSD: false).map(\.name), ["ok.txt"])
+    }
+}
+
+final class DownloadQuarantineTests: XCTestCase {
+    func testMarkedFilesCarryTheQuarantineAttribute() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("quarantine-\(UUID().uuidString).command")
+        FileManager.default.createFile(atPath: url.path, contents: Data("echo hi\n".utf8))
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertFalse(DownloadQuarantine.isMarked(url))
+        DownloadQuarantine.mark(url)
+        XCTAssertTrue(DownloadQuarantine.isMarked(url))
+    }
 }

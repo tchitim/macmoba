@@ -19,6 +19,12 @@ ROOT="${0:A:h}/.."
 VENDOR="$ROOT/Vendor/FreeRDP"
 WORK="$ROOT/.freerdp-build"
 CMAKE_VERSION=4.4.2
+# Pinned, because both of these end up inside the shipped app: the CMake
+# archive by the SHA-256 Kitware publishes for this release, FreeRDP by the
+# commit the release tag pointed at. A tag can be moved; a commit cannot.
+# Bumping either version means updating its pin here, on purpose.
+CMAKE_SHA256=800fc86838e913fff969b499886c80baeb4ccfd00f0e39906b34aa334f39ab6c
+FREERDP_COMMIT=6b107f0aadbabc47941c5a5b893b88c01792af6d
 
 if [[ "${1:-}" == "--clean" ]]; then
   rm -rf "$WORK" "$VENDOR"
@@ -43,8 +49,15 @@ else
   CMAKE="$WORK/cmake-$CMAKE_VERSION-macos-universal/CMake.app/Contents/bin/cmake"
   if [[ ! -x "$CMAKE" ]]; then
     echo "cmake not found — fetching a standalone copy into $WORK"
+    # The versioned release URL: "LatestRelease" stops serving a version
+    # the day a newer one comes out.
     curl -fsSL -o "$WORK/cmake.tar.gz" \
-      "https://cmake.org/files/LatestRelease/cmake-$CMAKE_VERSION-macos-universal.tar.gz"
+      "https://github.com/Kitware/CMake/releases/download/v$CMAKE_VERSION/cmake-$CMAKE_VERSION-macos-universal.tar.gz"
+    if [[ "$(shasum -a 256 "$WORK/cmake.tar.gz" | awk '{print $1}')" != "$CMAKE_SHA256" ]]; then
+      rm -f "$WORK/cmake.tar.gz"
+      echo "error: CMake archive does not match the pinned checksum" >&2
+      exit 1
+    fi
     tar xzf "$WORK/cmake.tar.gz" -C "$WORK"
     rm "$WORK/cmake.tar.gz"
   fi
@@ -55,6 +68,11 @@ if [[ ! -d "$SRC" ]]; then
   echo "Cloning FreeRDP $FREERDP_VERSION..."
   git clone --depth 1 --branch "$FREERDP_VERSION" \
     https://github.com/FreeRDP/FreeRDP.git "$SRC"
+  if [[ "$(git -C "$SRC" rev-parse HEAD)" != "$FREERDP_COMMIT" ]]; then
+    echo "error: FreeRDP tag $FREERDP_VERSION is not the pinned commit $FREERDP_COMMIT" >&2
+    rm -rf "$SRC"
+    exit 1
+  fi
 fi
 
 # Note on audio: CHANNEL_RDPSND is ON with the AudioQueue backend

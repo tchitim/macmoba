@@ -1,5 +1,82 @@
 # Changelog
 
+## 3.7
+
+A security release. Nothing new to learn, but a few things behave differently
+— those come first.
+
+**What you may notice.**
+
+- **`macmoba send` needs the typing setting.** "Allow agents and scripts to
+  type into terminals" (Settings ▸ General) used to gate only the MCP
+  `send_text` tool, keyed on a marker the caller chose to send. It now covers
+  every client of the control socket, so a script that calls `macmoba send`
+  stops working until you turn the setting on. A second switch, on by default,
+  turns off reading screens and opening tabs from outside the app.
+- **Downloads are quarantined.** Files that arrive over SFTP, FTP, ZMODEM or
+  the RDP clipboard carry the macOS quarantine mark, so Gatekeeper checks an
+  app or script the first time you open it from Finder.
+- **New vaults need a master password of 8 characters or more.** Existing
+  vaults are untouched.
+- **Text a remote program put on the clipboard is confirmed before a
+  multi-line paste**, even with the paste warning off. "Let remote programs
+  set the clipboard" (Settings ▸ Terminal ▸ Copy & paste) turns OSC 52 writes
+  off altogether.
+- **A changed RDP certificate defaults to Cancel.** Connecting takes a
+  deliberate click on Connect Anyway.
+- **`macmoba open-url` opens only http and https addresses.**
+- **Touch ID unlock starts off** on a new setup, since it keeps the master
+  password in the login keychain. If you already use it, it stays on.
+
+**Links and listings from the far end are no longer trusted.**
+
+- A password inside a clicked `ssh://`-style link is only ever a literal. A
+  `cmd:` or `op://` reference there used to be honoured, which let a link run
+  a command on your Mac; it is now dropped.
+- A session opened from a link does not share the clipboard.
+- A server can no longer steer where a download lands: SFTP and FTP listing
+  entries that are not a single file name (`../../.zshenv`, `/etc/x`) are dropped.
+- "Follow (tail -f)" refuses a file whose name holds control characters, and
+  a `%token%` in a file name is no longer expanded into the command.
+- A ZMODEM sender announcing a negative size no longer stops the app.
+- FTP commands containing a line break are refused, and folder upload skips
+  symlinks, as SFTP already did.
+- SFTP packets over 4 MiB close the channel instead of being buffered, and an
+  oversized RDP clipboard image is rejected instead of trusted.
+
+**Remote desktops.**
+
+- **Share clipboard**, per RDP and VNC session, on by default. Turn it off for
+  a computer you do not trust: it then neither reads this Mac's clipboard nor
+  replaces it.
+- RDP with security set to Negotiate no longer falls back to the legacy RDP
+  security layer.
+
+**X11 forwarding hides your real cookie.** The remote side is given a stand-in
+cookie, swapped for the real one only on connections that present it — as
+`ssh -X` does.
+
+**Vault and secrets.**
+
+- **Lock the vault when the screen locks or the Mac sleeps** (Settings ▸
+  General ▸ Vault). Off by default, because locking disconnects every session.
+- An expect step that waits longer than 60 seconds disarms the sequence, so a
+  password is not sent to a prompt that turns up much later.
+- "Export Without Passwords" now also leaves out expect-sequence answers, and
+  says which free text (on-connect commands, macros) still goes into the
+  readable file before writing it.
+
+**Housekeeping.**
+
+- Temporary copies made by Quick Look, Edit Locally and RDP file paste are
+  removed when you are done or at quit, and leftovers older than a day are
+  swept at launch.
+- The `ghosttyDebugLog` trace switches itself off after 24 hours, masks typed
+  ASCII and clipboard text, and writes its files readable only by you.
+- `macmoba hooks install` writes the command as a quoted absolute path.
+- The build scripts check what they download: CMake, protobuf and mosh
+  against pinned SHA-256 values, FreeRDP against the commit behind its tag.
+
 ## 3.6
 
 **Batch Run.** Tools ▸ Batch Run picks any number of saved SSH sessions —

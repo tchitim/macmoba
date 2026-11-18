@@ -40,12 +40,12 @@ final class MacroTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
 
         let vault = Vault(fileURL: url)
-        var data = try vault.create(masterPassword: "hunter2")
+        var data = try vault.create(masterPassword: "hunter2-vault")
         data.macros = [MacroConfig(name: "tail log", command: "tail -f /var/log/syslog")]
         try vault.save(data)
 
         let reopened = Vault(fileURL: url)
-        let loaded = try reopened.unlock(masterPassword: "hunter2")
+        let loaded = try reopened.unlock(masterPassword: "hunter2-vault")
         XCTAssertEqual(loaded.macros.count, 1)
         XCTAssertEqual(loaded.macros[0].name, "tail log")
         XCTAssertTrue(loaded.macros[0].sendReturn)

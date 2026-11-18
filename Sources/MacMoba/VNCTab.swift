@@ -98,7 +98,7 @@ final class VNCTab: NSObject, ObservableObject, Identifiable {
                     // (⌘Q and the screenshot keys are system hotkeys and stay
                     // local; forwarding those needs Accessibility permission.)
                     inputMode: .forwardKeyboardShortcutsEvenIfInUseLocally,
-                    isClipboardRedirectionEnabled: true,
+                    isClipboardRedirectionEnabled: config.sharesClipboard,
                     colorDepth: .depth24Bit,
                     // Client preference order. copyRect first (it is free when
                     // the server can use it), then the compressed encodings,

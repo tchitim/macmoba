@@ -178,6 +178,33 @@ final class ExpectSequenceTests: XCTestCase {
         }
         return out
     }
+
+    func testAStepThatWaitsTooLongDisarmsTheSequence() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let m = ExpectMachine(steps: [
+            ExpectStep(expect: "login:", send: "admin\n"),
+            ExpectStep(expect: "Password:", send: "s3cret\n"),
+        ], stepTimeout: 60)
+        XCTAssertEqual(m.feed("login:", at: start), ["admin\n"])
+        // No password prompt came. Much later a sudo prompt appears — the
+        // stored answer must not be typed into it.
+        XCTAssertEqual(m.feed("[sudo] Password:", at: start.addingTimeInterval(600)), [])
+        XCTAssertTrue(m.timedOut)
+        XCTAssertTrue(m.isComplete)
+        XCTAssertEqual(m.feed("Password:", at: start.addingTimeInterval(601)), [])
+    }
+
+    func testEachStepGetsItsOwnAllowance() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let m = ExpectMachine(steps: [
+            ExpectStep(expect: "login:", send: "admin\n"),
+            ExpectStep(expect: "Password:", send: "s3cret\n"),
+        ], stepTimeout: 60)
+        XCTAssertEqual(m.feed("banner\n", at: start), [])
+        XCTAssertEqual(m.feed("login:", at: start.addingTimeInterval(50)), ["admin\n"])
+        XCTAssertEqual(m.feed("Password:", at: start.addingTimeInterval(100)), ["s3cret\n"])
+        XCTAssertFalse(m.timedOut)
+    }
 }
 
 // fd_set helpers (Swift hides the C macros).

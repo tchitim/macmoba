@@ -132,12 +132,12 @@ final class RDPDisplayModeTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let vault = Vault(fileURL: dir.appendingPathComponent("vault.json"))
-        var data = try vault.create(masterPassword: "hunter2")
+        var data = try vault.create(masterPassword: "hunter2-vault")
         data.sessions = [rdpSession(mode: .fixed, width: 1600, height: 900)]
         try vault.save(data)
 
         let reopened = Vault(fileURL: dir.appendingPathComponent("vault.json"))
-        let loaded = try reopened.unlock(masterPassword: "hunter2")
+        let loaded = try reopened.unlock(masterPassword: "hunter2-vault")
         XCTAssertEqual(loaded.sessions.first?.displayMode, .fixed)
         XCTAssertEqual(loaded.sessions.first?.fixedDesktopSize?.width, 1600)
         XCTAssertEqual(loaded.sessions.first?.fixedDesktopSize?.height, 900)

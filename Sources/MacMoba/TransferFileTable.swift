@@ -111,7 +111,7 @@ struct TransferFileTable: NSViewRepresentable {
             } else if item.isDirectory {
                 trailing = ""
             } else {
-                trailing = Self.sizeFormatter.string(fromByteCount: Int64(item.size))
+                trailing = Self.sizeFormatter.string(fromByteCount: Int64(clamping: item.size))
             }
             let detail = NSTextField(labelWithString: trailing)
             detail.font = .systemFont(ofSize: 10)

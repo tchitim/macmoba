@@ -103,4 +103,60 @@ final class X11ForwardingTests: XCTestCase {
         field(cookie)
         return d
     }
+
+    // MARK: - cookie swap
+
+    private func setupPacket(bigEndian: Bool, name: String, cookie: [UInt8]) -> [UInt8] {
+        func u16(_ v: Int) -> [UInt8] {
+            bigEndian ? [UInt8(v >> 8), UInt8(v & 0xff)] : [UInt8(v & 0xff), UInt8(v >> 8)]
+        }
+        func pad(_ b: [UInt8]) -> [UInt8] { b + [UInt8](repeating: 0, count: (4 - b.count % 4) % 4) }
+        return [bigEndian ? 0x42 : 0x6c, 0] + u16(11) + u16(0)
+            + u16(name.utf8.count) + u16(cookie.count) + [0, 0]
+            + pad(Array(name.utf8)) + pad(cookie)
+    }
+
+    func testStandInCookieIsSwappedForTheRealOne() throws {
+        let standIn = [UInt8](repeating: 0xAA, count: 16)
+        let real = [UInt8]((0..<16).map { UInt8($0) })
+        for bigEndian in [true, false] {
+            var swap = try XCTUnwrap(X11AuthSwap(
+                standInHex: String(repeating: "aa", count: 16),
+                realHex: "000102030405060708090a0b0c0d0e0f"))
+            let packet = setupPacket(bigEndian: bigEndian, name: X11AuthSwap.protocolName,
+                                     cookie: standIn) + [9, 9, 9]
+            // Arrives in two pieces; nothing may be forwarded until it is whole.
+            XCTAssertEqual(swap.feed(Array(packet[..<20])), .needMore)
+            let expected = setupPacket(bigEndian: bigEndian, name: X11AuthSwap.protocolName,
+                                       cookie: real) + [9, 9, 9]
+            XCTAssertEqual(swap.feed(Array(packet[20...])), .forward(expected))
+        }
+    }
+
+    func testAnyOtherCookieIsRefused() throws {
+        var swap = try XCTUnwrap(X11AuthSwap(
+            standInHex: String(repeating: "aa", count: 16),
+            realHex: String(repeating: "01", count: 16)))
+        // The real cookie itself is not accepted from the far end: only the
+        // stand-in is, so knowing the real one buys nothing through the tunnel.
+        let packet = setupPacket(bigEndian: false, name: X11AuthSwap.protocolName,
+                                 cookie: [UInt8](repeating: 0x01, count: 16))
+        XCTAssertEqual(swap.feed(packet), .refuse)
+
+        var noAuth = try XCTUnwrap(X11AuthSwap(
+            standInHex: String(repeating: "aa", count: 16),
+            realHex: String(repeating: "01", count: 16)))
+        XCTAssertEqual(noAuth.feed(setupPacket(bigEndian: true, name: "", cookie: [])), .refuse)
+
+        var garbage = try XCTUnwrap(X11AuthSwap(standInHex: "aa", realHex: "01"))
+        XCTAssertEqual(garbage.feed([UInt8](repeating: 0x7f, count: 12)), .refuse)
+    }
+
+    func testStandInLooksLikeACookieAndIsFreshEachTime() {
+        let a = X11AuthSwap.makeStandIn(), b = X11AuthSwap.makeStandIn()
+        XCTAssertEqual(a.count, 32)
+        XCTAssertNotEqual(a, b)
+        XCTAssertNil(X11AuthSwap(standInHex: "zz", realHex: "01"))
+        XCTAssertNil(X11AuthSwap(standInHex: a, realHex: ""))
+    }
 }
