@@ -29,11 +29,15 @@ GH_REPO="${MACMOBA_GH_REPO:-tchitim/macmoba}"
 NOTARY_PROFILE="${MACMOBA_NOTARY_PROFILE:-macmoba}"
 
 echo "Building release binary..."
-swift build -c release
+# The native build system, named explicitly: everything below reads from
+# .build/release, which is its layout, and the newer default both writes
+# elsewhere (.build/out) and needs the separately-downloaded Metal Toolchain
+# to compile SwiftTerm's shaders.
+swift build -c release --build-system native
 
 APP=MacMoba.app
 BIN=.build/release/MacMoba
-VERSION=3.7
+VERSION=3.8
 
 # Which terminal engine a build defaults to.
 #
