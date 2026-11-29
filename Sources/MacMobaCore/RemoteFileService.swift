@@ -67,11 +67,16 @@ public protocol RemoteFileService: AnyObject {
     func setPermissions(_ path: String, mode: UInt32) async throws
     var supportsPermissions: Bool { get }
 
+    /// Whether the connection underneath is still there. A service that cannot
+    /// tell says true, which simply means nobody reconnects on its behalf.
+    var isConnected: Bool { get }
+
     func close() async
 }
 
 public extension RemoteFileService {
     var supportsPermissions: Bool { false }
+    var isConnected: Bool { true }
     func setPermissions(_ path: String, mode: UInt32) async throws {
         throw SFTPError.unsupported("changing permissions")
     }

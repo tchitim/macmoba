@@ -82,7 +82,7 @@ final class TransferPaneModel: ObservableObject {
     /// the old files on screen, looking current, with nothing to say they were
     /// not. A directory listing is a snapshot of something somebody else can
     /// change; showing one indefinitely is asserting something we cannot know.
-    func start() {
+    func start(resuming resumePath: String? = nil) {
         guard service == nil else {
             refresh()
             return
@@ -94,7 +94,7 @@ final class TransferPaneModel: ObservableObject {
                 self.service = service
                 let home = try await service.realpath(".")
                 self.state = .ready
-                await load(home)
+                await load(resumePath ?? home)
             } catch {
                 self.state = .failed(error.localizedDescription)
             }
@@ -108,6 +108,49 @@ final class TransferPaneModel: ObservableObject {
         service = nil
     }
 
+    // MARK: - Reconnecting
+
+    /// One reconnect at a time, shared: a finished transfer refreshes both
+    /// panes while the user may be clicking too, and each of those finding the
+    /// connection dead must not open a connection of its own.
+    private var reconnecting: Task<RemoteFileService?, Never>?
+
+    /// A service that is actually connected, reconnecting if the one we hold
+    /// has died. Nil when there is none and one cannot be made — the pane is
+    /// then showing why.
+    ///
+    /// A file panel is left open for hours, and its connection does not always
+    /// last that long (sleep, Wi-Fi, a NAT that forgot it). The panel used to
+    /// keep the dead connection forever: every action failed, quietly, until
+    /// the tab was closed and reopened.
+    func liveService() async -> RemoteFileService? {
+        if let service, service.isConnected { return service }
+        guard !isLocal, service != nil || reconnecting != nil else { return service }
+        if let reconnecting { return await reconnecting.value }
+        let dead = service
+        let task = Task { () -> RemoteFileService? in
+            await dead?.close()
+            do {
+                return try await connect()
+            } catch {
+                state = .failed("Connection lost. \(error.localizedDescription)")
+                return nil
+            }
+        }
+        reconnecting = task
+        let fresh = await task.value
+        reconnecting = nil
+        service = fresh
+        return fresh
+    }
+
+    /// The Reconnect button on a failed pane: start over, back where we were.
+    func reconnect() {
+        let resume = path != "/" ? path : nil
+        close()
+        start(resuming: resume)
+    }
+
     func load(_ newPath: String) async {
         guard let service else {
             // Silently keeping the old rows here is how a disconnected panel
@@ -118,25 +161,46 @@ final class TransferPaneModel: ObservableObject {
             return
         }
         do {
-            let resolved = try await service.realpath(newPath)
-            let listing = try await service.list(resolved)
-            path = resolved
-            pathField = resolved
-            unsorted = listing
-            resort()
-            // A selection that survived a reload would transfer whatever now
-            // holds those names.
-            selection = selection.intersection(Set(items.map(\.name)))
+            try await show(newPath, using: service)
         } catch {
-            // Clear rather than leave what was listed before. Stale rows are
-            // worse than none: they name files that may be gone, and acting on
-            // one fails in a way that reads as MacMoba being broken rather
-            // than the listing being old.
-            errorMessage = error.localizedDescription
-            unsorted = []
-            resort()
-            selection = []
+            // A dead connection is not an answer about this folder. Get a new
+            // one and ask again before reporting anything.
+            if !service.isConnected {
+                guard let fresh = await liveService() else { return }
+                do {
+                    try await show(newPath, using: fresh)
+                    return
+                } catch {
+                    showFailure(error)
+                    return
+                }
+            }
+            showFailure(error)
         }
+    }
+
+    private func show(_ newPath: String, using service: RemoteFileService) async throws {
+        let resolved = try await service.realpath(newPath)
+        let listing = try await service.list(resolved)
+        path = resolved
+        pathField = resolved
+        unsorted = listing
+        resort()
+        errorMessage = nil
+        // A selection that survived a reload would transfer whatever now
+        // holds those names.
+        selection = selection.intersection(Set(items.map(\.name)))
+    }
+
+    private func showFailure(_ error: Error) {
+        // Clear rather than leave what was listed before. Stale rows are
+        // worse than none: they name files that may be gone, and acting on
+        // one fails in a way that reads as MacMoba being broken rather
+        // than the listing being old.
+        errorMessage = error.localizedDescription
+        unsorted = []
+        resort()
+        selection = []
     }
 
     func refresh() { Task { await load(path) } }
@@ -166,7 +230,7 @@ final class TransferPaneModel: ObservableObject {
     var existingNames: Set<String> { Set(items.map(\.name)) }
 
     func rename(_ item: SFTPItem, to newName: String) {
-        guard let service else { return }
+        guard service != nil else { return }
         let cleaned = FileNameCheck.cleaned(newName)
         guard cleaned != item.name else { return }
         if let rejection = FileNameCheck.rejection(for: newName, existing: existingNames,
@@ -177,6 +241,7 @@ final class TransferPaneModel: ObservableObject {
         let from = FTPProtocol.join(path, item.name)
         let to = FTPProtocol.join(path, cleaned)
         Task {
+            guard let service = await liveService() else { return }
             do {
                 try await service.rename(from, to: to)
                 await load(path)
@@ -192,8 +257,9 @@ final class TransferPaneModel: ObservableObject {
     /// which is why the caller confirms first and why the local side goes to
     /// the Trash instead of being unlinked.
     func delete(_ items: [SFTPItem]) {
-        guard let service, !items.isEmpty else { return }
+        guard service != nil, !items.isEmpty else { return }
         Task {
+            guard let service = await liveService() else { return }
             for item in items {
                 do {
                     if isLocal {
@@ -639,12 +705,14 @@ struct TransferPanelView: View {
         .alert("Sync \(controller.syncConfirmation?.direction == .download ? "to this Mac" : "to the server")?",
                isPresented: syncShowing, presenting: controller.syncConfirmation) { confirmation in
             Button("Sync") {
-                guard let localService = local.service,
-                      let remoteService = remote.service else { return }
-                if confirmation.direction == .upload {
-                    controller.runSync(confirmation, from: localService, to: remoteService)
-                } else {
-                    controller.runSync(confirmation, from: remoteService, to: localService)
+                Task {
+                    guard let localService = await local.liveService(),
+                          let remoteService = await remote.liveService() else { return }
+                    if confirmation.direction == .upload {
+                        controller.runSync(confirmation, from: localService, to: remoteService)
+                    } else {
+                        controller.runSync(confirmation, from: remoteService, to: localService)
+                    }
                 }
             }
             Button("Cancel", role: .cancel) { controller.syncConfirmation = nil }
@@ -767,17 +835,23 @@ struct TransferPanelView: View {
             + "\(others) still to go — \"Replace All\" or \"Skip All\" answers for all of them."
     }
 
+    // Each of these asks for a *live* service first: the panel may have been
+    // sitting idle long enough for its connection to die, and a transfer handed
+    // a dead one fails on the first file.
     private func startSync(_ direction: TransferDirection) {
-        guard let localService = local.service, let remoteService = remote.service else { return }
-        switch direction {
-        case .upload:
-            controller.prepareSync(direction: .upload,
-                                   from: localService, sourceRoot: local.path,
-                                   to: remoteService, destinationRoot: remote.path)
-        case .download:
-            controller.prepareSync(direction: .download,
-                                   from: remoteService, sourceRoot: remote.path,
-                                   to: localService, destinationRoot: local.path)
+        Task {
+            guard let localService = await local.liveService(),
+                  let remoteService = await remote.liveService() else { return }
+            switch direction {
+            case .upload:
+                controller.prepareSync(direction: .upload,
+                                       from: localService, sourceRoot: local.path,
+                                       to: remoteService, destinationRoot: remote.path)
+            case .download:
+                controller.prepareSync(direction: .download,
+                                       from: remoteService, sourceRoot: remote.path,
+                                       to: localService, destinationRoot: local.path)
+            }
         }
     }
 
@@ -785,18 +859,26 @@ struct TransferPanelView: View {
         let jobs = TransferPlanner.jobs(selectedNames: local.selection, from: local.items,
                                         sourceDirectory: local.path,
                                         destinationDirectory: remote.path)
-        guard let source = local.service, let destination = remote.service else { return }
-        controller.run(jobs: jobs, direction: .upload, from: source, to: destination,
-                       existingAtDestination: Set(remote.items.map(\.name)))
+        let existing = Set(remote.items.map(\.name))
+        Task {
+            guard let source = await local.liveService(),
+                  let destination = await remote.liveService() else { return }
+            controller.run(jobs: jobs, direction: .upload, from: source, to: destination,
+                           existingAtDestination: existing)
+        }
     }
 
     private func startDownload() {
         let jobs = TransferPlanner.jobs(selectedNames: remote.selection, from: remote.items,
                                         sourceDirectory: remote.path,
                                         destinationDirectory: local.path)
-        guard let source = remote.service, let destination = local.service else { return }
-        controller.run(jobs: jobs, direction: .download, from: source, to: destination,
-                       existingAtDestination: Set(local.items.map(\.name)))
+        let existing = Set(local.items.map(\.name))
+        Task {
+            guard let source = await remote.liveService(),
+                  let destination = await local.liveService() else { return }
+            controller.run(jobs: jobs, direction: .download, from: source, to: destination,
+                           existingAtDestination: existing)
+        }
     }
 }
 
@@ -819,6 +901,24 @@ struct TransferPaneView: View {
             header
             Divider()
             content
+            if model.state == .ready, let error = model.errorMessage {
+                // The pane's own errors had nowhere to appear: a listing that
+                // failed just left an empty table, indistinguishable from an
+                // empty folder.
+                Divider()
+                HStack(spacing: 6) {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                    Spacer()
+                    Button { model.errorMessage = nil } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain)
+                        .help("Dismiss")
+                }
+                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            }
         }
         .frame(minWidth: 260, maxWidth: .infinity, maxHeight: .infinity)
         .alert("Rename", isPresented: Binding(
@@ -938,6 +1038,7 @@ struct TransferPaneView: View {
             VStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle").font(.title)
                 Text(message).multilineTextAlignment(.center).padding(.horizontal)
+                Button("Reconnect") { model.reconnect() }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .ready:

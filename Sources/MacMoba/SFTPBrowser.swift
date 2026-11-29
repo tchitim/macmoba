@@ -144,7 +144,7 @@ final class SFTPBrowserModel: ObservableObject {
     /// Connect, or — if already connected — re-list. See the same method on
     /// the transfer panel: a listing shown a second time must be fetched a
     /// second time, because the directory belongs to someone else.
-    func start() {
+    func start(resuming resumePath: String? = nil) {
         guard client == nil else {
             Task { await load(path) }
             return
@@ -161,7 +161,9 @@ final class SFTPBrowserModel: ObservableObject {
                 self.client = client
                 let home = try await client.realpath(".")
                 self.state = .ready
-                await load(home)
+                // No second reconnect from here: a server that drops every
+                // new connection must end in an error, not a loop.
+                await load(resumePath ?? home, reconnectIfLost: false)
             } catch {
                 self.state = .failed("\(error)")
             }
@@ -330,7 +332,7 @@ final class SFTPBrowserModel: ObservableObject {
 
     // MARK: - Navigation
 
-    func load(_ newPath: String) async {
+    func load(_ newPath: String, reconnectIfLost: Bool = true) async {
         guard let client else { return }
         busy = true
         defer { busy = false }
@@ -343,6 +345,17 @@ final class SFTPBrowserModel: ObservableObject {
             resort()
             selection = nil
         } catch {
+            // The connection itself is gone (sleep, Wi-Fi, an idle timeout
+            // somewhere in between): that says nothing about this folder, so
+            // reconnect and ask again instead of reporting it. Only the
+            // connection is replaced — transfers and edit sessions are left
+            // to report their own failures.
+            if reconnectIfLost, !client.isConnected {
+                Task { await client.close() }
+                self.client = nil
+                start(resuming: newPath)
+                return
+            }
             // Cleared, not left standing — stale rows name files that may be
             // gone, and acting on one reads as MacMoba being broken.
             errorMessage = "\(error)"

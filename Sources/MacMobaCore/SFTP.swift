@@ -11,6 +11,10 @@ public enum SFTPError: Error, CustomStringConvertible {
     case status(code: UInt32, message: String)
     case protocolError(String)
     case closed
+    /// The server went silent with a request outstanding: the connection is
+    /// gone but nothing on the wire said so (sleep, a NAT that forgot us, a
+    /// network change).
+    case timedOut
     case localFile(String)
     case unsupported(String)
 
@@ -25,6 +29,7 @@ public enum SFTPError: Error, CustomStringConvertible {
             return message.isEmpty ? name : "\(name): \(message)"
         case .protocolError(let m): return "sftp protocol error: \(m)"
         case .closed: return "sftp channel closed"
+        case .timedOut: return "the server stopped responding"
         case .localFile(let m): return "local file error: \(m)"
         case .unsupported(let m): return "\(m) is not supported on this connection"
         }
@@ -166,8 +171,58 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
     private var versionCompleted = false
     let versionPromise: EventLoopPromise<Void>
 
-    init(versionPromise: EventLoopPromise<Void>) {
+    // Liveness. A file panel sits idle for long stretches, and an idle TCP
+    // connection can die without either end hearing about it. A request sent
+    // into that waits forever — the panel just stops answering, with nothing
+    // to say why. So: ping while idle (which also keeps NAT state alive), and
+    // if the server says nothing at all for `maxSilentTicks` intervals while
+    // something is outstanding, call the connection dead and fail everything.
+    private var heartbeat: RepeatedTask?
+    private var sawInbound = false
+    private var silentTicks = 0
+    private let heartbeatInterval: TimeAmount
+    private static let maxSilentTicks = 3
+
+    init(versionPromise: EventLoopPromise<Void>,
+         heartbeatInterval: TimeAmount = .seconds(10)) {
         self.versionPromise = versionPromise
+        self.heartbeatInterval = heartbeatInterval
+    }
+
+    private func startHeartbeat() {
+        guard heartbeat == nil, let context else { return }
+        heartbeat = context.eventLoop.scheduleRepeatedTask(
+            initialDelay: heartbeatInterval, delay: heartbeatInterval
+        ) { [weak self] _ in
+            self?.heartbeatTick()
+        }
+    }
+
+    private func heartbeatTick() {
+        guard let context else { return }
+        if sawInbound {
+            sawInbound = false
+            silentTicks = 0
+        } else if !pending.isEmpty {
+            silentTicks += 1
+            if silentTicks >= Self.maxSilentTicks {
+                // Close the transport, not just this channel: an SSH channel
+                // close is a handshake with the peer, and the peer is the
+                // thing that has stopped answering. Recorded first so that the
+                // close reports as a timeout rather than a plain "closed".
+                failure = SFTPError.timedOut
+                context.channel.parent?.close(promise: nil)
+                failAll(SFTPError.timedOut)
+                context.close(promise: nil)
+                return
+            }
+        }
+        if pending.isEmpty {
+            // Idle: ask something cheap so the next tick has an answer to see.
+            var body = context.channel.allocator.buffer(capacity: 8)
+            body.writeSFTPString(".")
+            _ = sendRequest(type: PacketType.realpath, body: body)
+        }
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -190,7 +245,17 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
         context.close(promise: nil)
     }
 
+    /// Why this connection ended, once it has. Set on the first failure and
+    /// never cleared: a channel that failed can linger half-closed, still
+    /// holding a context, and a request sent then must fail rather than wait
+    /// for an answer nobody is going to send.
+    private var failure: Error?
+
     private func failAll(_ error: Error) {
+        let error = failure ?? error
+        failure = error
+        heartbeat?.cancel()
+        heartbeat = nil
         if !versionCompleted {
             versionCompleted = true
             versionPromise.fail(error)
@@ -208,6 +273,7 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         let channelData = unwrapInboundIn(data)
         guard case .byteBuffer(var buf) = channelData.data, channelData.type == .channel else { return }
+        sawInbound = true
         accumulator?.writeBuffer(&buf)
         guard parseFrames() else {
             // A length no real packet has. Waiting for it would mean buffering
@@ -245,6 +311,7 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
             if !versionCompleted {
                 versionCompleted = true
                 versionPromise.succeed(())
+                startHeartbeat()
             }
             return
         }
@@ -296,7 +363,10 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
     /// Must be called on the channel's event loop.
     func sendRequest(type: UInt8, body: ByteBuffer) -> EventLoopFuture<SFTPResponse> {
         guard let context else {
-            return versionPromise.futureResult.eventLoop.makeFailedFuture(SFTPError.closed)
+            return versionPromise.futureResult.eventLoop.makeFailedFuture(failure ?? SFTPError.closed)
+        }
+        if let failure {
+            return context.eventLoop.makeFailedFuture(failure)
         }
         nextRequestID &+= 1
         let requestID = nextRequestID
@@ -355,7 +425,8 @@ public final class SFTPClient {
     public static func connect(
         config: SessionConfig,
         via jumps: [SessionConfig] = [],
-        hostKeys: HostKeyVerification? = nil
+        hostKeys: HostKeyVerification? = nil,
+        heartbeatSeconds: Int64 = 10
     ) async throws -> SFTPClient {
         // Reach the target through however many bastions the chain describes.
         // Closing the returned parent tears the whole chain down (see
@@ -364,7 +435,8 @@ public final class SFTPClient {
             hops: jumps, target: config, hostKeys: hostKeys)
         do {
             let versionPromise = parent.eventLoop.makePromise(of: Void.self)
-            let handler = SFTPPacketHandler(versionPromise: versionPromise)
+            let handler = SFTPPacketHandler(versionPromise: versionPromise,
+                                            heartbeatInterval: .seconds(heartbeatSeconds))
             let channel = try await SSHConnection.openSessionChannel(
                 parent: parent, handler: handler,
                 timeoutSeconds: hostKeys == nil ? 8 : 180)
@@ -385,6 +457,11 @@ public final class SFTPClient {
         // Closing the parent cascades to every bastion in the chain.
         parentChannel.close(promise: nil)
     }
+
+    /// False once the channel or its transport has gone. Callers use this to
+    /// tell "the server refused that" from "there is no server any more" — only
+    /// the second is worth reconnecting for.
+    public var isConnected: Bool { channel.isActive && parentChannel.isActive }
 
     // MARK: - Requests
 

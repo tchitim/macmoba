@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.8
+
+**A file panel that has been open a while no longer goes dead.**
+
+- **Lost connections are noticed.** The SFTP connection behind a file panel
+  could die quietly — sleep, a Wi-Fi change, an idle timeout somewhere in
+  between — and the panel then stopped answering, with nothing to say why,
+  while the terminal beside it carried on. It now pings while idle and treats
+  30 seconds of silence as a lost connection.
+- **The panel reconnects by itself.** Listing, renaming, deleting, uploading,
+  downloading and syncing all reconnect first if the connection has gone, and
+  stay in the folder you were in.
+- **Errors in the two-pane transfer view are shown.** A listing that failed
+  used to leave an empty table, indistinguishable from an empty folder. There
+  is now a message under the pane, and a Reconnect button when reconnecting
+  did not work.
+
 ## 3.7
 
 A security release. Nothing new to learn, but a few things behave differently
