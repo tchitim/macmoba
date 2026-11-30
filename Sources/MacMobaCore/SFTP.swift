@@ -408,6 +408,8 @@ public final class SFTPClient {
     /// chunk. 16 x 32 KB is half a megabyte outstanding — enough to fill a
     /// LAN or VPN link without asking a server for an unreasonable backlog.
     private static let readWindow = 16
+    /// Writes kept in flight at once, for the same reason and the same size.
+    private static let writeWindow = 16
 
     private init(parent: Channel, channel: Channel, handler: SFTPPacketHandler) {
         self.parentChannel = parent
@@ -463,6 +465,14 @@ public final class SFTPClient {
     /// the second is worth reconnecting for.
     public var isConnected: Bool { channel.isActive && parentChannel.isActive }
 
+    /// Both futures, because either can be the one that completes: a server
+    /// can close just the sftp channel, and a peer that has gone silent never
+    /// completes the channel's close handshake — only the transport's.
+    public func whenDisconnected(_ body: @escaping @Sendable () -> Void) {
+        channel.closeFuture.whenComplete { _ in body() }
+        parentChannel.closeFuture.whenComplete { _ in body() }
+    }
+
     // MARK: - Requests
 
     private func request(_ type: UInt8, _ build: (inout ByteBuffer) -> Void) async throws -> SFTPResponse {
@@ -485,9 +495,24 @@ public final class SFTPClient {
         body.writeSFTPData(handle)
         body.writeInteger(offset)
         body.writeInteger(UInt32(Self.chunkSize))
+        return try await enqueue(PacketType.read, body)
+    }
+
+    /// The same for a write: sent now, answered later.
+    private func enqueueWrite(handle: Data, offset: UInt64, chunk: Data) async throws
+        -> EventLoopFuture<SFTPResponse> {
+        var body = channel.allocator.buffer(capacity: chunk.count + 64)
+        body.writeSFTPData(handle)
+        body.writeInteger(offset)
+        body.writeSFTPData(chunk)
+        return try await enqueue(PacketType.write, body)
+    }
+
+    private func enqueue(_ type: UInt8, _ body: ByteBuffer) async throws
+        -> EventLoopFuture<SFTPResponse> {
         let handler = self.handler
         return try await channel.eventLoop.submit {
-            handler.sendRequest(type: PacketType.read, body: body)
+            handler.sendRequest(type: type, body: body)
         }.get()
     }
 
@@ -684,18 +709,39 @@ public final class SFTPClient {
         )
         defer { Task { try? await self.closeHandle(handle) } }
 
+        // Writes are pipelined, the same way reads are in `download`: a window
+        // goes out before any answer is awaited. Uploads were still one round
+        // trip per 32 KB chunk, so on a link with any latency they ran several
+        // times slower than the download of the same file.
+        //
+        // Every write carries its own offset, so the server may apply them in
+        // any order; the answers are taken in order only so that progress
+        // never reports bytes ahead of ones not yet acknowledged.
         var offset: UInt64 = 0
-        while true {
+        var reachedEnd = false
+        while !reachedEnd {
             try Task.checkCancellation()
-            let chunk = try file.read(upToCount: Self.chunkSize) ?? Data()
-            if chunk.isEmpty { return }
-            try await expectOK(PacketType.write) {
-                $0.writeSFTPData(handle)
-                $0.writeInteger(offset)
-                $0.writeSFTPData(chunk)
+
+            var futures: [(end: UInt64, future: EventLoopFuture<SFTPResponse>)] = []
+            for _ in 0..<Self.writeWindow {
+                let chunk = try file.read(upToCount: Self.chunkSize) ?? Data()
+                if chunk.isEmpty {
+                    reachedEnd = true
+                    break
+                }
+                let end = offset + UInt64(chunk.count)
+                futures.append((end, try await enqueueWrite(handle: handle, offset: offset,
+                                                            chunk: chunk)))
+                offset = end
             }
-            offset += UInt64(chunk.count)
-            progress?(offset, total)
+
+            for (end, future) in futures {
+                guard case .status(let code, let message) = try await future.get() else {
+                    throw SFTPError.protocolError("WRITE: expected STATUS")
+                }
+                guard code == 0 else { throw SFTPError.status(code: code, message: message) }
+                progress?(end, total)
+            }
         }
     }
 

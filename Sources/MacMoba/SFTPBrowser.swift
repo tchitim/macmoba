@@ -144,12 +144,16 @@ final class SFTPBrowserModel: ObservableObject {
     /// Connect, or — if already connected — re-list. See the same method on
     /// the transfer panel: a listing shown a second time must be fetched a
     /// second time, because the directory belongs to someone else.
-    func start(resuming resumePath: String? = nil) {
+    /// - Parameter attempts: more than one when replacing a lost connection —
+    ///   the Mac waking up is the commonest way to lose one, and for the first
+    ///   moments after that there is no network to reconnect over.
+    func start(resuming resumePath: String? = nil, attempts: Int = 1) {
         guard client == nil else {
             Task { await load(path) }
             return
         }
         state = .connecting
+        let startedIn = generation
         Task {
             do {
                 let client: RemoteFileService = config.sessionKind == .ftp
@@ -158,19 +162,41 @@ final class SFTPBrowserModel: ObservableObject {
                         config: try await SecretResolver.resolve(session: config),
                         via: try await SecretResolver.resolve(sessions: jumps),
                         hostKeys: hostKeys)
+                guard startedIn == generation else {
+                    // Closed while this was connecting.
+                    await client.close()
+                    return
+                }
                 self.client = client
+                watch(client)
                 let home = try await client.realpath(".")
                 self.state = .ready
                 // No second reconnect from here: a server that drops every
                 // new connection must end in an error, not a loop.
                 await load(resumePath ?? home, reconnectIfLost: false)
             } catch {
+                guard startedIn == generation else { return }
+                if attempts > 1, self.client == nil {
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    guard startedIn == generation, self.client == nil else { return }
+                    self.start(resuming: resumePath, attempts: attempts - 1)
+                    return
+                }
                 self.state = .failed("\(error)")
             }
         }
     }
 
+    /// Bumped by `close()`, so a connect or reconnect that was in flight when
+    /// the panel was closed can tell, and not bring it back to life.
+    private var generation = 0
+    /// When the current connection was made. One that is lost again within
+    /// moments is not reconnected in the background: a server that drops every
+    /// new connection must end in an error, not a loop.
+    private var connectedAt = Date.distantPast
+
     func close() {
+        generation += 1
         editWatchTimer?.invalidate()
         editWatchTimer = nil
         for session in editSessions.values {
@@ -332,6 +358,41 @@ final class SFTPBrowserModel: ObservableObject {
 
     // MARK: - Navigation
 
+    /// Reconnect as soon as the connection is known to be gone.
+    ///
+    /// Everything here — rename, delete, upload, download, edit-and-save —
+    /// uses whatever `client` is current, so replacing it in the background is
+    /// what makes all of them work after a drop, not only the listing. While
+    /// that happens the state is `.connecting`, which is also what disables
+    /// the controls.
+    private func watch(_ watched: RemoteFileService) {
+        connectedAt = Date()
+        watched.whenDisconnected { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard Date().timeIntervalSince(self.connectedAt) > 10 else {
+                    guard let current = self.client,
+                          (current as AnyObject) === (watched as AnyObject) else { return }
+                    self.client = nil
+                    Task { await watched.close() }
+                    self.state = .failed("The server closed the connection.")
+                    return
+                }
+                self.replaceLostConnection(watched, resuming: self.path)
+            }
+        }
+    }
+
+    /// Only the connection is replaced — transfers and edit sessions are left
+    /// to report their own failures. A no-op unless `lost` is still the
+    /// connection in use: one we closed ourselves also ends up here.
+    private func replaceLostConnection(_ lost: RemoteFileService, resuming path: String) {
+        guard let current = client, (current as AnyObject) === (lost as AnyObject) else { return }
+        client = nil
+        Task { await lost.close() }
+        start(resuming: path, attempts: 3)
+    }
+
     func load(_ newPath: String, reconnectIfLost: Bool = true) async {
         guard let client else { return }
         busy = true
@@ -351,9 +412,7 @@ final class SFTPBrowserModel: ObservableObject {
             // connection is replaced — transfers and edit sessions are left
             // to report their own failures.
             if reconnectIfLost, !client.isConnected {
-                Task { await client.close() }
-                self.client = nil
-                start(resuming: newPath)
+                replaceLostConnection(client, resuming: newPath)
                 return
             }
             // Cleared, not left standing — stale rows name files that may be

@@ -71,12 +71,20 @@ public protocol RemoteFileService: AnyObject {
     /// tell says true, which simply means nobody reconnects on its behalf.
     var isConnected: Bool { get }
 
+    /// Run `body` when the connection ends, whoever ended it. It may run more
+    /// than once and on any thread; a service that cannot tell never calls it.
+    ///
+    /// This is what lets a panel replace a dead connection while nobody is
+    /// looking, rather than on the click that discovers it.
+    func whenDisconnected(_ body: @escaping @Sendable () -> Void)
+
     func close() async
 }
 
 public extension RemoteFileService {
     var supportsPermissions: Bool { false }
     var isConnected: Bool { true }
+    func whenDisconnected(_ body: @escaping @Sendable () -> Void) {}
     func setPermissions(_ path: String, mode: UInt32) async throws {
         throw SFTPError.unsupported("changing permissions")
     }

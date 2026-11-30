@@ -92,6 +92,7 @@ final class TransferPaneModel: ObservableObject {
             do {
                 let service = try await connect()
                 self.service = service
+                watch(service)
                 let home = try await service.realpath(".")
                 self.state = .ready
                 await load(resumePath ?? home)
@@ -102,11 +103,20 @@ final class TransferPaneModel: ObservableObject {
     }
 
     func close() {
+        generation += 1
         if let service, !isLocal {
             Task { await service.close() }
         }
         service = nil
     }
+
+    /// Bumped by `close()`, so a reconnect that was in flight when the pane
+    /// was closed can tell, and not hand it a connection nobody will close.
+    private var generation = 0
+    /// When the current connection was made. One that is lost again within
+    /// moments is not reconnected in the background: a server that drops every
+    /// new connection must end in a message, not a loop.
+    private var connectedAt = Date.distantPast
 
     // MARK: - Reconnecting
 
@@ -130,18 +140,63 @@ final class TransferPaneModel: ObservableObject {
         let dead = service
         let task = Task { () -> RemoteFileService? in
             await dead?.close()
-            do {
-                return try await connect()
-            } catch {
-                state = .failed("Connection lost. \(error.localizedDescription)")
-                return nil
+            // More than one try, a few seconds apart: the commonest way to
+            // lose a connection is the Mac waking up, and for the first
+            // moments after that there is no network to reconnect over.
+            var lastError: Error?
+            for pause in Self.reconnectPauses {
+                if pause > 0 {
+                    try? await Task.sleep(nanoseconds: pause * 1_000_000_000)
+                }
+                do {
+                    return try await connect()
+                } catch {
+                    lastError = error
+                }
             }
+            state = .failed("Connection lost. "
+                            + (lastError?.localizedDescription ?? "Could not reconnect."))
+            return nil
         }
         reconnecting = task
+        let startedIn = generation
         let fresh = await task.value
         reconnecting = nil
+        guard startedIn == generation else {
+            await fresh?.close()
+            return nil
+        }
         service = fresh
+        if let fresh { watch(fresh) }
         return fresh
+    }
+
+    /// Seconds to wait before each reconnect attempt.
+    private static let reconnectPauses: [UInt64] = [0, 3, 6]
+    private static let minimumLifetime: TimeInterval = 10
+
+    /// Replace the connection as soon as it is known to be gone, instead of on
+    /// the click that would have discovered it — so the pane the user comes
+    /// back to is one that works.
+    private func watch(_ watched: RemoteFileService) {
+        guard !isLocal else { return }
+        connectedAt = Date()
+        watched.whenDisconnected { [weak self] in
+            Task { @MainActor [weak self] in
+                // Only if it is still the connection in use: one we closed
+                // ourselves, or already replaced, also ends up here.
+                guard let self, let current = self.service,
+                      (current as AnyObject) === (watched as AnyObject),
+                      self.reconnecting == nil else { return }
+                guard Date().timeIntervalSince(self.connectedAt) > Self.minimumLifetime else {
+                    self.close()
+                    self.state = .failed("The server closed the connection.")
+                    return
+                }
+                guard await self.liveService() != nil else { return }
+                await self.load(self.path)
+            }
+        }
     }
 
     /// The Reconnect button on a failed pane: start over, back where we were.

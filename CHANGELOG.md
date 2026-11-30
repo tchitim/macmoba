@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.9
+
+**Faster uploads, and file panels that repair themselves.**
+
+- **Uploads over SFTP are pipelined.** Downloads already sent a window of
+  requests at a time; uploads still waited for the server after every 32 KB.
+  On a link with any latency — a VPN, a jump host — that made an upload
+  several times slower than the download of the same file.
+- **A lost connection is replaced in the background.** 3.8 reconnected on the
+  click that found the connection gone. Both file panels now reconnect as
+  soon as it goes, trying a few times because a Mac that has just woken has
+  no network for the first moments, and come back to the folder you were in.
+- **The single-pane browser recovers fully.** Rename, delete, upload,
+  download and edit-and-save all work again after a drop, not only the
+  listing.
+- **FTP notices a dropped connection.** FTP servers close an idle control
+  connection after a few minutes. The panel now reconnects and asks again
+  instead of showing the failure.
+- **A server that drops every new connection gets a message, not a loop.**
+  A connection lost within ten seconds of being made is not retried
+  automatically; there is a Reconnect button instead.
+
+Also: swift-nio 2.105, swift-nio-ssh 0.15.2 and Sparkle 2.10.1.
+
 ## 3.8
 
 **A file panel that has been open a while no longer goes dead.**

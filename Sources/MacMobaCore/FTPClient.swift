@@ -92,6 +92,25 @@ private final class ResumeOnce: @unchecked Sendable {
     }
 }
 
+/// Whether the control connection has been seen to fail. Outside the actor so
+/// `isConnected` can be read without waiting behind a transfer in progress.
+private final class ConnectionLost: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lost = false
+
+    var value: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return lost
+    }
+
+    func mark() {
+        lock.lock()
+        lost = true
+        lock.unlock()
+    }
+}
+
 /// An `NWConnection`, wrapped so it can be awaited.
 final class NWStream: FTPStream, @unchecked Sendable {
     private let connection: NWConnection
@@ -214,6 +233,16 @@ public actor FTPClient {
     /// What the server said it supports, from FEAT.
     private var features: Set<String> = []
     private var closed = false
+    private let lost = ConnectionLost()
+
+    /// False once the control connection has been seen to fail.
+    ///
+    /// FTP servers drop an idle control connection after a few minutes, which
+    /// for a file panel means "whenever the user stopped to read something".
+    /// There is no probing here — it is learned from the command that fails —
+    /// but that is enough for the caller to reconnect and ask again instead of
+    /// showing the failure.
+    public nonisolated var isConnected: Bool { !lost.value }
 
     /// 64 KB matches what Network.framework hands over in one receive.
     private static let chunkSize = 64 * 1024
@@ -249,9 +278,19 @@ public actor FTPClient {
         }
     }
 
+    /// Log in over a stream that is already made. The seam the tests come in
+    /// through, with a scripted server on the other end.
+    static func connect(over stream: FTPStream, config: SessionConfig) async throws -> FTPClient {
+        let client = FTPClient(control: stream, host: config.host, useTLS: false)
+        try await stream.start()
+        try await client.login(config: config)
+        return client
+    }
+
     public func close() {
         guard !closed else { return }
         closed = true
+        lost.mark()
         // Best effort: the socket is going away regardless, so QUIT is sent
         // without waiting for the 221.
         Task { try? await self.sendCommand("QUIT") }
@@ -311,15 +350,36 @@ public actor FTPClient {
         guard let data = (command + "\r\n").data(using: .utf8) else {
             throw FTPError.protocolError("cannot encode \(command)")
         }
-        try await control.send(data)
-        return try await readReply()
+        do {
+            try await control.send(data)
+        } catch {
+            lost.mark()
+            throw error
+        }
+        let reply = try await readReply()
+        // 421: "service not available, closing control connection". An idle
+        // timeout arrives as one of these, sitting unread until the next
+        // command — whose answer it would otherwise be taken for.
+        if reply.code == 421 {
+            lost.mark()
+            throw FTPError.connectionFailed(reply.text)
+        }
+        return reply
     }
 
     /// Read until a whole reply has arrived — however many lines that takes.
     private func readReply() async throws -> FTPProtocol.Reply {
         while true {
             if let reply = takeReply() { return reply }
-            guard let chunk = try await control.receive() else {
+            let received: Data?
+            do {
+                received = try await control.receive()
+            } catch {
+                lost.mark()
+                throw error
+            }
+            guard let chunk = received else {
+                lost.mark()
                 throw FTPError.connectionFailed("the server closed the connection")
             }
             pending.append(chunk)
