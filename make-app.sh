@@ -28,6 +28,42 @@ RELEASE_DIR="${MACMOBA_RELEASE_DIR:-.release}"
 GH_REPO="${MACMOBA_GH_REPO:-tchitim/macmoba}"
 NOTARY_PROFILE="${MACMOBA_NOTARY_PROFILE:-macmoba}"
 
+VERSION=3.9
+
+# --- Release preflight ----------------------------------------------------------
+# Everything that can refuse a release is checked here, before the build and the
+# two notarization round trips. These used to sit at the very end, so a
+# forgotten commit was reported only after Apple had notarized a build that
+# then could not be published — and the only way forward was to do it all again.
+if (( RELEASE )); then
+  TAG="v${VERSION}"
+  command -v gh >/dev/null || { echo "ERROR: gh CLI not installed"; exit 1; }
+
+  if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
+    echo "ERROR: release $TAG already exists on $GH_REPO."
+    echo "       Bump VERSION in this script, or delete the release first."
+    exit 1
+  fi
+  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
+    echo "ERROR: working tree has uncommitted changes — commit them first so the"
+    echo "       release tag names the code it was built from."
+    exit 1
+  fi
+
+  # What changed, taken from CHANGELOG.md. Refused rather than defaulted: a
+  # release whose notes say nothing is one nobody can tell apart from the last.
+  NOTES_BODY="$(awk -v v="## ${VERSION}" '
+    $0 == v { found = 1; next }
+    found && /^## / { exit }
+    found { print }
+  ' CHANGELOG.md)"
+  if [[ -z "${NOTES_BODY//[[:space:]]/}" ]]; then
+    echo "ERROR: CHANGELOG.md has no '## ${VERSION}' section."
+    echo "       Add one before releasing — the release notes come from it."
+    exit 1
+  fi
+fi
+
 echo "Building release binary..."
 # The native build system, named explicitly: everything below reads from
 # .build/release, which is its layout, and the newer default both writes
@@ -37,7 +73,6 @@ swift build -c release --build-system native
 
 APP=MacMoba.app
 BIN=.build/release/MacMoba
-VERSION=3.8
 
 # Which terminal engine a build defaults to.
 #
@@ -377,19 +412,8 @@ fi
 # THIS tag's assets, so everything in $RELEASE_DIR is uploaded to this release —
 # including the previous dmg the delta was computed against.
 if (( RELEASE )); then
-  TAG="v${VERSION}"
-  command -v gh >/dev/null || { echo "ERROR: gh CLI not installed"; exit 1; }
-
-  if gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1; then
-    echo "ERROR: release $TAG already exists on $GH_REPO."
-    echo "       Bump VERSION in this script, or delete the release first."
-    exit 1
-  fi
-  if [[ -n "$(git status --porcelain 2>/dev/null)" ]]; then
-    echo "ERROR: working tree has uncommitted changes — commit them first so the"
-    echo "       release tag names the code it was built from."
-    exit 1
-  fi
+  # TAG and NOTES_BODY come from the preflight at the top, which has already
+  # refused an existing release, a dirty tree and a missing changelog section.
   git push origin HEAD >/dev/null 2>&1 || true
 
   GENERATE_APPCAST="$(find .build/artifacts -name generate_appcast -type f 2>/dev/null | head -1)"
@@ -402,19 +426,12 @@ if (( RELEASE )); then
   # (N) is zsh's null glob: without it an empty match aborts the script.
   ls -t "$RELEASE_DIR"/MacMoba-*.dmg(N) | tail -n +3 | xargs -r rm -f
   rm -f "$RELEASE_DIR"/appcast.xml(N) "$RELEASE_DIR"/*.delta(N)
-
-  # What changed, taken from CHANGELOG.md. Refused rather than defaulted: a
-  # release whose notes say nothing is one nobody can tell apart from the last.
-  NOTES_BODY="$(awk -v v="## ${VERSION}" '
-    $0 == v { found = 1; next }
-    found && /^## / { exit }
-    found { print }
-  ' CHANGELOG.md)"
-  if [[ -z "${NOTES_BODY//[[:space:]]/}" ]]; then
-    echo "ERROR: CHANGELOG.md has no '## ${VERSION}' section."
-    echo "       Add one before releasing — the release notes come from it."
-    exit 1
-  fi
+  # Release notes follow their disk image out. Only the dmgs were pruned, so
+  # the notes of every version ever released stayed behind and were uploaded
+  # again with each new one — two dozen files nothing in the appcast refers to.
+  for notes in "$RELEASE_DIR"/MacMoba-*.html(N); do
+    [[ -f "${notes%.html}.dmg" ]] || rm -f "$notes"
+  done
 
   # Sparkle picks up a release-notes file sitting beside the archive, which is
   # what puts "what's new" in the in-app update dialog instead of a bare version
