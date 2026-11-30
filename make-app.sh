@@ -443,6 +443,13 @@ if (( RELEASE )); then
     echo "</body></html>"
   } > "$RELEASE_DIR/MacMoba-${VERSION}.html"
 
+  # generate_appcast remembers a delta it gave up on with an empty
+  # "<name>.delta..ignore" marker in its cache, and then skips that delta
+  # silently on every later run. A run that fails for an unrelated reason —
+  # the signing key unreadable over SSH, for 3.9 — leaves one too, and the
+  # release that follows ships without a delta. Recomputing costs ~10 seconds.
+  rm -f "$HOME/Library/Caches/Sparkle_generate_appcast"/*.ignore(N)
+
   echo "Signing appcast (EdDSA key from the login keychain) ..."
   "$GENERATE_APPCAST" \
     --download-url-prefix "https://github.com/${GH_REPO}/releases/download/${TAG}/" \
