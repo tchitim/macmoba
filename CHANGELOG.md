@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.10
+
+**A reconnected terminal no longer draws into a corner of its pane.**
+
+- **The remote is kept at the terminal's real size.** After the Mac woke, a
+  session could come back believing the pane was the size it had on the
+  laptop's own display, while the window was already back on the external
+  one. A full-screen program — tmux, most visibly — then drew into the top
+  left corner until the window was resized by hand. The size is now checked
+  against the terminal shortly after every connect and every resize, and
+  corrected when the two disagree.
+- **A size change during a reconnect is not lost.** It used to be sent to the
+  connection that was being replaced.
+
 ## 3.9
 
 **Faster uploads, and file panels that repair themselves.**
