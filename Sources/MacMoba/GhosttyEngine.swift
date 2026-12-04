@@ -340,10 +340,13 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
 
     func engineSendText(_ text: String) { _ = surfaceState.surface?.sendText(text) }
 
-    var engineGrid: (cols: Int, rows: Int) {
-        guard let metrics = surfaceState.surfaceSize else { return (80, 24) }
+    var engineGrid: (cols: Int, rows: Int) { engineMeasuredGrid ?? (80, 24) }
+
+    /// Nil until the surface has reached a window and measured itself.
+    var engineMeasuredGrid: (cols: Int, rows: Int)? {
+        guard let metrics = surfaceState.surfaceSize else { return nil }
         let cols = Int(metrics.columns), rows = Int(metrics.rows)
-        return cols > 0 && rows > 0 ? (cols, rows) : (80, 24)
+        return cols > 0 && rows > 0 ? (cols, rows) : nil
     }
 
     /// Applied when the controller is built, not here.

@@ -47,6 +47,10 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     private var x11Forward: RemoteForward?
     private weak var app: AppState?
     private var userClosed = false
+    /// What the remote was last told its size is; see RemoteSizeTracker.
+    private var remoteSize = RemoteSizeTracker()
+    /// Bumped whenever a newer round of size checks supersedes the pending one.
+    private var sizeCheckGeneration = 0
     /// Drives an expect/send login sequence, fed from `receive` until complete.
     /// Lives on the connection's receive thread; nil when there is no sequence.
     private let expectBox = ExpectBox()
@@ -214,6 +218,9 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         // while a full-screen program was running left its modes on.
         engine.engineResetInputModes()
         let grid = engine.engineGrid
+        // Whatever the last connection was told, this one has not been.
+        remoteSize.connectionReplaced()
+        sizeCheckGeneration += 1
         Task {
             do {
                 let conn: any TerminalTransport
@@ -232,8 +239,16 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
                 // equal, because its view has a real size straight away; a
                 // libghostty surface has not measured itself until it reaches
                 // a window, so the stale value left every session at 80x24.
-                let settled = self.engine.engineGrid
-                conn.resize(cols: settled.cols, rows: settled.rows)
+                //
+                // Neither read is the last word. A reconnect after sleep can
+                // run while the window is still on its way back to the
+                // display it lives on, and the resize that reports its
+                // arrival may already have been delivered — to the connection
+                // this one replaces. So record what the PTY request said and
+                // keep checking for a moment; see scheduleRemoteSizeChecks.
+                self.remoteSize.sent(cols: grid.cols, rows: grid.rows)
+                self.reconcileRemoteSize()
+                self.scheduleRemoteSizeChecks()
                 self.runOnConnectCommands()
                 // Expect/send runs off the receive thread as output arrives;
                 // arm it here so the first prompt is already being watched for.
@@ -669,7 +684,17 @@ extension TerminalTab {
         }
 
         engine.engineOnResize = { [weak self] cols, rows in
-            self?.connection?.resize(cols: cols, rows: rows)
+            guard let self else { return }
+            // While a connection is being replaced `connection` is still the
+            // dead one; a size sent there is lost, so it must not be recorded
+            // as told. The connect path sends the size once it is up.
+            guard self.state == .connected, let connection = self.connection else { return }
+            connection.resize(cols: cols, rows: rows)
+            self.remoteSize.sent(cols: cols, rows: rows)
+            // The engine reports each grid change once, from its own thread;
+            // nothing promises this is the newest. Check against the grid
+            // itself once things have settled.
+            self.scheduleRemoteSizeChecks()
         }
 
         engine.engineOnTitle = { [weak self] title in
@@ -816,8 +841,37 @@ extension TerminalTab {
     /// implicit resize chain can be missed.
     @MainActor
     func syncRemoteSize() {
-        let grid = engine.engineGrid
+        guard state == .connected, let grid = engine.engineMeasuredGrid else { return }
         connection?.resize(cols: grid.cols, rows: grid.rows)
+        remoteSize.sent(cols: grid.cols, rows: grid.rows)
+    }
+
+    /// Send the terminal's real grid if the remote was last told anything else.
+    @MainActor
+    fileprivate func reconcileRemoteSize() {
+        guard state == .connected, let connection else { return }
+        let local = engine.engineMeasuredGrid.map {
+            RemoteSizeTracker.Size(cols: $0.cols, rows: $0.rows)
+        }
+        guard let size = remoteSize.reconcile(local: local) else { return }
+        connection.resize(cols: size.cols, rows: size.rows)
+    }
+
+    /// Check the remote's size against the grid a few times over the next
+    /// seconds. The delays cover an engine that publishes its size a turn
+    /// late, a window still animating, and a display that takes a few seconds
+    /// to come back after wake. A check that finds nothing to fix sends
+    /// nothing, and a newer round replaces a pending one.
+    @MainActor
+    fileprivate func scheduleRemoteSizeChecks() {
+        sizeCheckGeneration += 1
+        let generation = sizeCheckGeneration
+        for delay in [0.3, 1.5, 5.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.sizeCheckGeneration == generation else { return }
+                self.reconcileRemoteSize()
+            }
+        }
     }
 
     @MainActor

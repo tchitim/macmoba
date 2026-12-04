@@ -85,6 +85,11 @@ protocol TerminalEngineView: AnyObject {
     /// the right place.
     var engineGrid: (cols: Int, rows: Int) { get }
 
+    /// The grid if the engine has actually measured one, nil while
+    /// `engineGrid` would be a placeholder. Used to correct the remote's idea
+    /// of the size, which must never be "corrected" to a guess.
+    var engineMeasuredGrid: (cols: Int, rows: Int)? { get }
+
     /// How many lines of history to keep.
     func engineSetScrollback(_ lines: Int)
 
@@ -149,6 +154,9 @@ protocol TerminalEngineView: AnyObject {
 }
 
 extension TerminalEngineView {
+    /// True of any engine whose view has a real size from the start.
+    var engineMeasuredGrid: (cols: Int, rows: Int)? { engineGrid }
+
     /// Turn off the modes a program is supposed to turn off itself.
     ///
     /// Mouse tracking, bracketed paste and focus reporting are switched on by
