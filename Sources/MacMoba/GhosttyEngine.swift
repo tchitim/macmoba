@@ -353,6 +353,26 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
     /// its pane; acting needs two, so a resize in flight is left alone.
     private var staleFitSightings = 0
 
+    /// Every size between the window and libghostty's grid, on one line.
+    ///
+    /// 3.12's refit never fired on the pane that stayed at 99x35, so one of
+    /// these layers agrees with the stale grid and the logs cannot say which.
+    /// This is logged whenever it changes, which is rarely.
+    var engineSizeSnapshot: String {
+        func dims(_ size: NSSize?) -> String {
+            guard let size else { return "none" }
+            return "\(Int(size.width))x\(Int(size.height))"
+        }
+        let window = hosting.window
+        let surface = surfaceState.surfaceSize.map {
+            "\($0.columns)x\($0.rows)@\($0.widthPixels)x\($0.heightPixels)px cell \($0.cellWidthPixels)x\($0.cellHeightPixels)"
+        } ?? "unmeasured"
+        return "window \(dims(window?.contentView?.bounds.size)) scale \(window?.backingScaleFactor ?? 0)"
+            + " container \(dims(hosting.superview?.bounds.size)) host \(dims(hosting.bounds.size))"
+            + " view \(dims(platformView?.bounds.size)) hidden \(platformView?.isHiddenOrHasHiddenAncestor ?? true)"
+            + " surface \(surface)"
+    }
+
     /// Make the terminal fill its pane again if it has fallen behind it.
     ///
     /// Seen on 3.11 (2026-12-06): after a relaunch restored the tab, the pane
@@ -375,8 +395,11 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
             return nil
         }
         let viewSize = view.bounds.size
+        let container = hosting.superview?.bounds.size ?? pane
         let frameStale = abs(viewSize.width - pane.width) > 1
             || abs(viewSize.height - pane.height) > 1
+            || abs(container.width - pane.width) > 1
+            || abs(container.height - pane.height) > 1
         var gridStale = false
         var surface = "unmeasured"
         if let metrics = surfaceState.surfaceSize,
@@ -394,6 +417,9 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
         guard staleFitSightings >= 2 else { return nil }
         staleFitSightings = 0
         let report = "pane \(Int(pane.width))x\(Int(pane.height)) view \(Int(viewSize.width))x\(Int(viewSize.height)) surface \(surface) scale \(window.backingScaleFactor)"
+        if let superview = hosting.superview {
+            hosting.frame = superview.bounds
+        }
         hosting.needsLayout = true
         hosting.layoutSubtreeIfNeeded()
         view.fitToSize()

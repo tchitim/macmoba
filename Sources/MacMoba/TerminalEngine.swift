@@ -94,6 +94,9 @@ protocol TerminalEngineView: AnyObject {
     /// it; returns a description of the mismatch when it acted.
     func engineRefitIfStale() -> String?
 
+    /// The sizes of every layer between the window and the grid, for the log.
+    var engineSizeSnapshot: String { get }
+
     /// How many lines of history to keep.
     func engineSetScrollback(_ lines: Int)
 
@@ -163,6 +166,8 @@ extension TerminalEngineView {
 
     /// Engines whose view is the pane's own subview track it by themselves.
     func engineRefitIfStale() -> String? { nil }
+
+    var engineSizeSnapshot: String { "grid \(engineGrid.cols)x\(engineGrid.rows)" }
 
     /// Turn off the modes a program is supposed to turn off itself.
     ///

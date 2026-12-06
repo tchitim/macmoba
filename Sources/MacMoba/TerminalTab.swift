@@ -54,6 +54,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     private var sizeCheckGeneration = 0
     /// Checks the remote's size while connected; see RemoteSizeTracker.
     private var sizeWatch: Timer?
+    /// The last size snapshot written to the log, so only changes are.
+    private var loggedSizeSnapshot = ""
     /// Drives an expect/send login sequence, fed from `receive` until complete.
     /// Lives on the connection's receive thread; nil when there is no sequence.
     private let expectBox = ExpectBox()
@@ -873,6 +875,18 @@ extension TerminalTab {
         sizeLog.notice("corrected remote size \(before, privacy: .public) -> \(size.cols)x\(size.rows) (\(route, privacy: .public))")
     }
 
+    /// Write every layer's size to the log when any of them has changed.
+    /// The stuck-at-99x35 pane passed every check 3.12 made, so the next
+    /// report needs the raw numbers rather than another guess.
+    @MainActor
+    fileprivate func logSizeSnapshotIfChanged() {
+        let told = remoteSize.told.map { "\($0.cols)x\($0.rows)" } ?? "unknown"
+        let snapshot = "\(engine.engineSizeSnapshot) remote \(told)"
+        guard snapshot != loggedSizeSnapshot else { return }
+        loggedSizeSnapshot = snapshot
+        sizeLog.notice("sizes [\(self.title, privacy: .public)] \(snapshot, privacy: .public)")
+    }
+
     /// Check every two seconds while connected. Costs a comparison of two
     /// integers when nothing is wrong, which is almost always.
     @MainActor
@@ -885,6 +899,7 @@ extension TerminalTab {
                 // grid, so a grid stuck at a stale size has to be fixed here.
                 // The refit produces an ordinary resize event, which carries
                 // the new size to the remote.
+                self.logSizeSnapshotIfChanged()
                 if let mismatch = self.engine.engineRefitIfStale() {
                     sizeLog.notice("refit terminal to its pane: \(mismatch, privacy: .public)")
                 }
