@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.13
+
+**More information for the terminal that stays too small.**
+
+- **Terminal sizes are written to the system log.** Each layer's size, from
+  the window down to the terminal's grid, is logged whenever one changes.
+  This should show where the size gets stuck when a restored tab keeps
+  drawing in a corner. It doesn't fix that problem yet.
+- **The terminal is refitted in one more case:** when the view holding it
+  has fallen out of step with its pane.
+
 ## 3.12
 
 **A terminal stuck smaller than its pane now grows back.**

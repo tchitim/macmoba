@@ -28,7 +28,7 @@ RELEASE_DIR="${MACMOBA_RELEASE_DIR:-.release}"
 GH_REPO="${MACMOBA_GH_REPO:-tchitim/macmoba}"
 NOTARY_PROFILE="${MACMOBA_NOTARY_PROFILE:-macmoba}"
 
-VERSION=3.12
+VERSION=3.13
 
 # --- Release preflight ----------------------------------------------------------
 # Everything that can refuse a release is checked here, before the build and the
