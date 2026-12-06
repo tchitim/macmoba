@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.11
+
+**A terminal left at the wrong size now corrects itself.**
+
+- **The size is watched for as long as a session is connected.** 3.10 only
+  checked it right after a connect or a resize. A pane that reconnected
+  before it had been laid out could still be left believing it was 80×24 or
+  some other old size, and tmux drew into a corner of it until the window
+  was resized by hand. The pane now compares the two every couple of
+  seconds and fixes a difference that has stayed put, leaving a resize in
+  progress alone.
+
 ## 3.10
 
 **A reconnected terminal no longer draws into a corner of its pane.**
