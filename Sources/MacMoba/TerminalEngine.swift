@@ -90,6 +90,10 @@ protocol TerminalEngineView: AnyObject {
     /// of the size, which must never be "corrected" to a guess.
     var engineMeasuredGrid: (cols: Int, rows: Int)? { get }
 
+    /// Bring the terminal back to its pane's size if it has fallen behind
+    /// it; returns a description of the mismatch when it acted.
+    func engineRefitIfStale() -> String?
+
     /// How many lines of history to keep.
     func engineSetScrollback(_ lines: Int)
 
@@ -156,6 +160,9 @@ protocol TerminalEngineView: AnyObject {
 extension TerminalEngineView {
     /// True of any engine whose view has a real size from the start.
     var engineMeasuredGrid: (cols: Int, rows: Int)? { engineGrid }
+
+    /// Engines whose view is the pane's own subview track it by themselves.
+    func engineRefitIfStale() -> String? { nil }
 
     /// Turn off the modes a program is supposed to turn off itself.
     ///

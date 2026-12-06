@@ -349,6 +349,57 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
         return cols > 0 && rows > 0 ? (cols, rows) : nil
     }
 
+    /// Consecutive watch ticks that found the terminal smaller or larger than
+    /// its pane; acting needs two, so a resize in flight is left alone.
+    private var staleFitSightings = 0
+
+    /// Make the terminal fill its pane again if it has fallen behind it.
+    ///
+    /// Seen on 3.11 (2026-12-06): after a relaunch restored the tab, the pane
+    /// was 1041 points wide but libghostty's grid stayed at 99x35 — the size of
+    /// a view that had not been laid out yet — with the rest of the pane black.
+    /// No layout pass reached the surface afterwards, so no resize event came
+    /// and the remote, correctly, kept being told 99x35. The fault is below
+    /// the remote-size check, which can only make the remote agree with the
+    /// grid; this makes the grid agree with the pane.
+    ///
+    /// Returns what was wrong, for the log, or nil when nothing was.
+    func engineRefitIfStale() -> String? {
+        guard let view = platformView, let window = hosting.window else {
+            staleFitSightings = 0
+            return nil
+        }
+        let pane = hosting.bounds.size
+        guard pane.width > 1, pane.height > 1 else {
+            staleFitSightings = 0
+            return nil
+        }
+        let viewSize = view.bounds.size
+        let frameStale = abs(viewSize.width - pane.width) > 1
+            || abs(viewSize.height - pane.height) > 1
+        var gridStale = false
+        var surface = "unmeasured"
+        if let metrics = surfaceState.surfaceSize,
+           metrics.cellWidthPixels > 0, metrics.cellHeightPixels > 0 {
+            let scale = window.backingScaleFactor
+            gridStale = abs(Double(metrics.widthPixels) - pane.width * scale) >= Double(metrics.cellWidthPixels)
+                || abs(Double(metrics.heightPixels) - pane.height * scale) >= Double(metrics.cellHeightPixels)
+            surface = "\(metrics.columns)x\(metrics.rows) at \(metrics.widthPixels)x\(metrics.heightPixels)px"
+        }
+        guard frameStale || gridStale else {
+            staleFitSightings = 0
+            return nil
+        }
+        staleFitSightings += 1
+        guard staleFitSightings >= 2 else { return nil }
+        staleFitSightings = 0
+        let report = "pane \(Int(pane.width))x\(Int(pane.height)) view \(Int(viewSize.width))x\(Int(viewSize.height)) surface \(surface) scale \(window.backingScaleFactor)"
+        hosting.needsLayout = true
+        hosting.layoutSubtreeIfNeeded()
+        view.fitToSize()
+        return report
+    }
+
     /// Applied when the controller is built, not here.
     ///
     /// libghostty takes scrollback as a config value in BYTES and applies it to

@@ -879,7 +879,17 @@ extension TerminalTab {
     fileprivate func startSizeWatch() {
         sizeWatch?.invalidate()
         sizeWatch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reconcileRemoteSize(onlyIfSettled: true) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // The grid first: the remote can only be made to match the
+                // grid, so a grid stuck at a stale size has to be fixed here.
+                // The refit produces an ordinary resize event, which carries
+                // the new size to the remote.
+                if let mismatch = self.engine.engineRefitIfStale() {
+                    sizeLog.notice("refit terminal to its pane: \(mismatch, privacy: .public)")
+                }
+                self.reconcileRemoteSize(onlyIfSettled: true)
+            }
         }
     }
 
