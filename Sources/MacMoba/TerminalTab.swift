@@ -4,6 +4,7 @@
 import AppKit
 import Foundation
 import MacMobaCore
+import os
 import SwiftTerm
 import SwiftUI
 
@@ -51,6 +52,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     private var remoteSize = RemoteSizeTracker()
     /// Bumped whenever a newer round of size checks supersedes the pending one.
     private var sizeCheckGeneration = 0
+    /// Checks the remote's size while connected; see RemoteSizeTracker.
+    private var sizeWatch: Timer?
     /// Drives an expect/send login sequence, fed from `receive` until complete.
     /// Lives on the connection's receive thread; nil when there is no sequence.
     private let expectBox = ExpectBox()
@@ -249,6 +252,7 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
                 self.remoteSize.sent(cols: grid.cols, rows: grid.rows)
                 self.reconcileRemoteSize()
                 self.scheduleRemoteSizeChecks()
+                self.startSizeWatch()
                 self.runOnConnectCommands()
                 // Expect/send runs off the receive thread as output arrives;
                 // arm it here so the first prompt is already being watched for.
@@ -468,6 +472,7 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     @MainActor
     private func handleExit(_ reason: String) {
         guard state == .connected || state == .connecting else { return }
+        stopSizeWatch()
         // The reason travels in the state; the status bar shows it persistently.
         state = .closed(reason)
         x11Forward?.stop()
@@ -476,6 +481,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
 
     func disconnect() {
         userClosed = true
+        sizeWatch?.invalidate()
+        sizeWatch = nil
         stopLogging()
         connection?.close()
         connection = nil
@@ -835,6 +842,8 @@ final class PaneContainerView: NSView {
     }
 }
 
+private let sizeLog = Logger(subsystem: "com.macmoba.app", category: "remote-size")
+
 extension TerminalTab {
     /// Push the terminal's current cols/rows to the remote PTY. Used after
     /// split-tree changes, where the view may have been re-parented and the
@@ -848,13 +857,36 @@ extension TerminalTab {
 
     /// Send the terminal's real grid if the remote was last told anything else.
     @MainActor
-    fileprivate func reconcileRemoteSize() {
+    fileprivate func reconcileRemoteSize(onlyIfSettled: Bool = false) {
         guard state == .connected, let connection else { return }
         let local = engine.engineMeasuredGrid.map {
             RemoteSizeTracker.Size(cols: $0.cols, rows: $0.rows)
         }
-        guard let size = remoteSize.reconcile(local: local) else { return }
+        let before = remoteSize.told.map { "\($0.cols)x\($0.rows)" } ?? "unknown"
+        let fix = onlyIfSettled ? remoteSize.reconcileIfSettled(local: local)
+                                : remoteSize.reconcile(local: local)
+        guard let size = fix else { return }
         connection.resize(cols: size.cols, rows: size.rows)
+        // A correction means a size event went missing somewhere. Say so, so
+        // the next report shows which path failed.
+        let route = onlyIfSettled ? "watch" : "after event"
+        sizeLog.notice("corrected remote size \(before, privacy: .public) -> \(size.cols)x\(size.rows) (\(route, privacy: .public))")
+    }
+
+    /// Check every two seconds while connected. Costs a comparison of two
+    /// integers when nothing is wrong, which is almost always.
+    @MainActor
+    fileprivate func startSizeWatch() {
+        sizeWatch?.invalidate()
+        sizeWatch = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileRemoteSize(onlyIfSettled: true) }
+        }
+    }
+
+    @MainActor
+    fileprivate func stopSizeWatch() {
+        sizeWatch?.invalidate()
+        sizeWatch = nil
     }
 
     /// Check the remote's size against the grid a few times over the next

@@ -46,6 +46,42 @@ final class RemoteSizeTrackerTests: XCTestCase {
                        Size(cols: 207, rows: 115))
     }
 
+    /// The watch case: connected with a placeholder before the terminal was
+    /// measured, and no resize event ever followed. The timer must fix it,
+    /// on its second look.
+    func testTheWatchCorrectsAMismatchThatHoldsStill() {
+        var tracker = RemoteSizeTracker()
+        tracker.sent(cols: 99, rows: 35)
+        let real = Size(cols: 207, rows: 54)
+        XCTAssertNil(tracker.reconcileIfSettled(local: real))
+        XCTAssertEqual(tracker.reconcileIfSettled(local: real), real)
+        XCTAssertNil(tracker.reconcileIfSettled(local: real))
+    }
+
+    /// A window being dragged changes size between checks; the watch keeps
+    /// out of it and leaves the size to the engine's own resize event.
+    func testTheWatchLeavesAResizeInProgressAlone() {
+        var tracker = RemoteSizeTracker()
+        tracker.sent(cols: 99, rows: 35)
+        XCTAssertNil(tracker.reconcileIfSettled(local: Size(cols: 120, rows: 40)))
+        XCTAssertNil(tracker.reconcileIfSettled(local: Size(cols: 150, rows: 45)))
+        // The engine's event lands; the remote now matches and nothing is due.
+        tracker.sent(cols: 150, rows: 45)
+        XCTAssertNil(tracker.reconcileIfSettled(local: Size(cols: 150, rows: 45)))
+    }
+
+    /// A size sent by the normal path between two checks cancels a sighting,
+    /// so a stale sighting cannot later override it.
+    func testASendBetweenChecksClearsTheSighting() {
+        var tracker = RemoteSizeTracker()
+        tracker.sent(cols: 99, rows: 35)
+        XCTAssertNil(tracker.reconcileIfSettled(local: Size(cols: 207, rows: 54)))
+        tracker.sent(cols: 180, rows: 50)
+        XCTAssertNil(tracker.reconcileIfSettled(local: Size(cols: 207, rows: 54)))
+        XCTAssertEqual(tracker.reconcileIfSettled(local: Size(cols: 207, rows: 54)),
+                       Size(cols: 207, rows: 54))
+    }
+
     /// An engine that has not measured itself reports no size; the remote
     /// keeps what it has rather than being handed a placeholder.
     func testAnUnmeasuredTerminalSendsNothing() {

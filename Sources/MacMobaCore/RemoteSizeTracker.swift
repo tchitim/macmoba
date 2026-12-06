@@ -15,6 +15,17 @@
 // forward. This records what the remote was last told; the pane compares it
 // with the terminal's real grid shortly after every connect and resize, and
 // sends the difference.
+//
+// Checking only after events was not enough (3.10, seen 2026-12-05): the pane
+// reconnected before its terminal had been measured, so those checks found
+// nothing to compare and gave up; the resize events that should have followed
+// never came, and the remote sat at a stale size for hours. So the pane also
+// checks on a timer for as long as it is connected, through
+// `reconcileIfSettled`, which acts only on a mismatch that has held still
+// across two checks. A resize in flight belongs to the engine, whose
+// notification is timed to reach the remote after the terminal has reflowed;
+// sending the size ahead of it would let a full-screen program redraw
+// against a grid that is not there yet.
 
 public struct RemoteSizeTracker: Equatable, Sendable {
     public struct Size: Equatable, Sendable {
@@ -29,15 +40,21 @@ public struct RemoteSizeTracker: Equatable, Sendable {
     /// The last size sent on the current connection; nil when nothing has
     /// been, or the connection is new.
     public private(set) var told: Size?
+    /// A mismatch seen by the last settled check, waiting to be confirmed.
+    private var pending: Size?
 
     public init() {}
 
     /// A new connection knows nothing the previous one was told.
-    public mutating func connectionReplaced() { told = nil }
+    public mutating func connectionReplaced() {
+        told = nil
+        pending = nil
+    }
 
     /// A size went out, by whatever route.
     public mutating func sent(cols: Int, rows: Int) {
         told = Size(cols: cols, rows: rows)
+        pending = nil
     }
 
     /// The size to send so the remote matches `local`, or nil when it already
@@ -47,6 +64,21 @@ public struct RemoteSizeTracker: Equatable, Sendable {
     public mutating func reconcile(local: Size?) -> Size? {
         guard let local, local.cols > 0, local.rows > 0, local != told else { return nil }
         told = local
+        pending = nil
         return local
+    }
+
+    /// Like `reconcile`, but only for a mismatch that has not moved since the
+    /// previous call: the first sighting is remembered, the second acts.
+    public mutating func reconcileIfSettled(local: Size?) -> Size? {
+        guard let local, local.cols > 0, local.rows > 0, local != told else {
+            pending = nil
+            return nil
+        }
+        guard pending == local else {
+            pending = local
+            return nil
+        }
+        return reconcile(local: local)
     }
 }
