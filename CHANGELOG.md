@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.12
+
+**A terminal stuck smaller than its pane now grows back.**
+
+- **The terminal is checked against its pane, not only the remote against
+  the terminal.** A tab restored at launch could keep the grid of a view
+  that had not been laid out yet, about 99×35, with the rest of the pane
+  left black. 3.11 made sure the remote agreed with the terminal, and the
+  two did agree. Now, when the terminal and its pane disagree for a couple
+  of seconds, the terminal is laid out again and refitted, and the remote
+  follows.
+
 ## 3.11
 
 **A terminal left at the wrong size now corrects itself.**
