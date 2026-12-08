@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.14
+
+**Paste goes to the pane you are typing in.**
+
+- **⌘V and ⌘C follow the keyboard in a split window.** A paste used to land
+  in the top pane even while the bottom one was active, and a copy could
+  take the top pane's selection.
+
 ## 3.13
 
 **More information for the terminal that stays too small.**
