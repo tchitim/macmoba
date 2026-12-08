@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.15
+
+**tmux no longer draws into a corner after a resize.**
+
+- **The terminal's answer to "how big are you?" now matches the size it
+  gave the remote.** tmux asks the terminal for its size as well as reading
+  it from the connection, and trusts the answer. An answer sent during a
+  resize could carry the old size. tmux then drew into the top-left corner
+  of the pane until the window was resized by hand. This is the bug that
+  3.10 to 3.13 went after in the wrong place.
+
 ## 3.14
 
 **Paste goes to the pane you are typing in.**
