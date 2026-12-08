@@ -673,8 +673,18 @@ extension TerminalTab {
     func wireEngine() {
         engine.engineOnInput = { [weak self] data in
             guard let self else { return }
-            let bytes = Data(data)
+            var bytes = Data(data)
             Task { @MainActor in
+                // A size report states what the PTY was last told, never a
+                // size of its own: tmux believes the report over the PTY, so
+                // any difference strands it at the wrong size. See SizeReport.
+                if let told = self.remoteSize.told {
+                    let fixed = SizeReport.rewrite(Array(bytes), cols: told.cols, rows: told.rows)
+                    if fixed.count != bytes.count || !fixed.elementsEqual(bytes) {
+                        sizeLog.notice("size report rewritten to \(told.cols)x\(told.rows): \(String(decoding: bytes, as: UTF8.self).debugDescription, privacy: .public)")
+                        bytes = Data(fixed)
+                    }
+                }
                 if case .closed = self.state {
                     // Nothing can be typed into a dead session, so the only keys
                     // that mean anything are the two ways out of it.
