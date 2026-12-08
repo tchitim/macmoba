@@ -174,6 +174,15 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
         /// menu hands its action to. Only plain ⌘V: ⇧⌘V is Paste as One Line
         /// and stays with the app's own menu item.
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            // AppKit offers a key equivalent to EVERY view in the window,
+            // top-down, until one claims it — not just to the focused one.
+            // Without this, with two panes split, ⌘V landed in whichever
+            // pane came first in the view tree (the top one), even while the
+            // user was typing in the other (2026-12-08). The package's own
+            // override has the same guard.
+            guard window?.firstResponder === self else {
+                return super.performKeyEquivalent(with: event)
+            }
             let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "c" {
                 // On the view for the same reason as ⌘V below: the menu's
