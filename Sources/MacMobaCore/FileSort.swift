@@ -40,13 +40,16 @@ public enum FileSortKey: String, CaseIterable, Sendable, Identifiable, Codable {
 public enum FileSort {
     /// Order `items`.
     ///
-    /// - Parameter foldersFirst: keeps directories grouped at the top whatever
-    ///   the key is, which is what a transfer pane wants — you navigate with
-    ///   the folders and pick from the files.
+    /// - Parameter foldersFirst: keeps directories grouped at the top, which is
+    ///   what a transfer pane wants for name, size and kind — you navigate
+    ///   with the folders and pick from the files. A date sort ignores it:
+    ///   "what changed recently" means the newest thing, folder or file, so
+    ///   a file saved a minute ago must not sit below a year-old folder.
     public static func sort(_ items: [SFTPItem], by key: FileSortKey,
                             ascending: Bool, foldersFirst: Bool = true) -> [SFTPItem] {
-        items.sorted { lhs, rhs in
-            if foldersFirst, lhs.isDirectory != rhs.isDirectory {
+        let grouped = foldersFirst && key != .modified
+        return items.sorted { lhs, rhs in
+            if grouped, lhs.isDirectory != rhs.isDirectory {
                 return lhs.isDirectory
             }
             let ordered = compare(lhs, rhs, by: key)

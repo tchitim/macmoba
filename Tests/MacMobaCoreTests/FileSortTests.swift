@@ -55,6 +55,15 @@ final class FileSortTests: XCTestCase {
                        ["newest.txt", "middle.txt", "old.txt"])
     }
 
+    /// Newest means newest: a file saved today comes above an older folder.
+    func testDateSortMixesFoldersAndFiles() {
+        let items = [item("old-folder", directory: true, modified: 1_000),
+                     item("new.txt", modified: 3_000),
+                     item("mid-folder", directory: true, modified: 2_000)]
+        XCTAssertEqual(names(FileSort.sort(items, by: .modified, ascending: false)),
+                       ["new.txt", "mid-folder", "old-folder"])
+    }
+
     /// A server that reports no time must not float to the top of a
     /// newest-first list as though it were the most recent thing there.
     func testAMissingTimeSortsAsOldest() {
