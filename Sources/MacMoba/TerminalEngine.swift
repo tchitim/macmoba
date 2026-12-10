@@ -90,6 +90,10 @@ protocol TerminalEngineView: AnyObject {
     /// of the size, which must never be "corrected" to a guess.
     var engineMeasuredGrid: (cols: Int, rows: Int)? { get }
 
+    /// The size of one cell in pixels, nil until measured. Sent with the grid
+    /// so the remote PTY has a pixel size; see PTYPixelSize for why it must.
+    var engineCellPixels: (width: Int, height: Int)? { get }
+
     /// Bring the terminal back to its pane's size if it has fallen behind
     /// it; returns a description of the mismatch when it acted.
     func engineRefitIfStale() -> String?
@@ -163,6 +167,9 @@ protocol TerminalEngineView: AnyObject {
 extension TerminalEngineView {
     /// True of any engine whose view has a real size from the start.
     var engineMeasuredGrid: (cols: Int, rows: Int)? { engineGrid }
+
+    /// Unknown unless the engine says; the transport then uses a nominal cell.
+    var engineCellPixels: (width: Int, height: Int)? { nil }
 
     /// Engines whose view is the pane's own subview track it by themselves.
     func engineRefitIfStale() -> String? { nil }

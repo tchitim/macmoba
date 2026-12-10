@@ -11,7 +11,17 @@ import Foundation
 public protocol TerminalTransport: AnyObject, Sendable {
     func write(_ data: Data)
     func resize(cols: Int, rows: Int)
+    /// The same, with the size of one cell in pixels for transports that can
+    /// carry it. Zero means the terminal has not measured its cells.
+    func resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int)
     func close()
+}
+
+extension TerminalTransport {
+    /// Telnet, rlogin, mosh and serial lines have nowhere to put a pixel size.
+    public func resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
+        resize(cols: cols, rows: rows)
+    }
 }
 
 extension SSHConnection: TerminalTransport {}

@@ -358,6 +358,12 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
         return cols > 0 && rows > 0 ? (cols, rows) : nil
     }
 
+    var engineCellPixels: (width: Int, height: Int)? {
+        guard let metrics = surfaceState.surfaceSize else { return nil }
+        let width = Int(metrics.cellWidthPixels), height = Int(metrics.cellHeightPixels)
+        return width > 0 && height > 0 ? (width, height) : nil
+    }
+
     /// Consecutive watch ticks that found the terminal smaller or larger than
     /// its pane; acting needs two, so a resize in flight is left alone.
     private var staleFitSightings = 0

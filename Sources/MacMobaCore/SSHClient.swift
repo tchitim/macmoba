@@ -214,6 +214,8 @@ public final class SSHConnection {
         config: SessionConfig,
         cols: Int = 80,
         rows: Int = 24,
+        cellWidth: Int = 0,
+        cellHeight: Int = 0,
         hostKeys: HostKeyVerification? = nil,
         jumps: [SessionConfig] = [],
         launchCommand: String? = nil,
@@ -228,6 +230,7 @@ public final class SSHConnection {
                 parent: parent, handler: ioHandler,
                 timeoutSeconds: hostKeys == nil ? 8 : 180)
             try await requestShell(session: session, cols: cols, rows: rows,
+                                   cellWidth: cellWidth, cellHeight: cellHeight,
                                    launchCommand: launchCommand)
             return SSHConnection(parent: parent, session: session)
         } catch {
@@ -244,11 +247,18 @@ public final class SSHConnection {
     }
 
     public func resize(cols: Int, rows: Int) {
+        resize(cols: cols, rows: rows, cellWidth: 0, cellHeight: 0)
+    }
+
+    /// Never sends a zero pixel size: see PTYPixelSize.
+    public func resize(cols: Int, rows: Int, cellWidth: Int, cellHeight: Int) {
+        let pixels = PTYPixelSize.of(cols: cols, rows: rows,
+                                     cellWidth: cellWidth, cellHeight: cellHeight)
         let event = SSHChannelRequestEvent.WindowChangeRequest(
             terminalCharacterWidth: cols,
             terminalRowHeight: rows,
-            terminalPixelWidth: 0,
-            terminalPixelHeight: 0
+            terminalPixelWidth: pixels.width,
+            terminalPixelHeight: pixels.height
         )
         sessionChannel.triggerUserOutboundEvent(event, promise: nil)
     }
@@ -470,14 +480,18 @@ public final class SSHConnection {
     }
 
     private static func requestShell(session: Channel, cols: Int, rows: Int,
+                                     cellWidth: Int = 0, cellHeight: Int = 0,
                                      launchCommand: String? = nil) async throws {
+        // Never a zero pixel size: see PTYPixelSize.
+        let pixels = PTYPixelSize.of(cols: cols, rows: rows,
+                                     cellWidth: cellWidth, cellHeight: cellHeight)
         let pty = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
             term: "xterm-256color",
             terminalCharacterWidth: cols,
             terminalRowHeight: rows,
-            terminalPixelWidth: 0,
-            terminalPixelHeight: 0,
+            terminalPixelWidth: pixels.width,
+            terminalPixelHeight: pixels.height,
             terminalModes: SSHTerminalModes([:])
         )
         try await session.triggerUserOutboundEvent(pty).get()

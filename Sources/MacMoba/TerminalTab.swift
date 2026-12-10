@@ -50,12 +50,12 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     private var userClosed = false
     /// What the remote was last told its size is; see RemoteSizeTracker.
     private var remoteSize = RemoteSizeTracker()
-    /// Whether a resize may overtake a size reply. See SizeReport.
-    fileprivate var sizeReportFollowUp = SizeReportFollowUp()
     /// Bumped whenever a newer round of size checks supersedes the pending one.
     private var sizeCheckGeneration = 0
     /// Checks the remote's size while connected; see RemoteSizeTracker.
     private var sizeWatch: Timer?
+    /// Ticks of `sizeWatch`, for the slower repeat of the remote size.
+    fileprivate var sizeWatchTicks = 0
     /// The last size snapshot written to the log, so only changes are.
     private var loggedSizeSnapshot = ""
     /// Drives an expect/send login sequence, fed from `receive` until complete.
@@ -225,9 +225,9 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         // while a full-screen program was running left its modes on.
         engine.engineResetInputModes()
         let grid = engine.engineGrid
+        let cell = engine.engineCellPixels ?? (0, 0)
         // Whatever the last connection was told, this one has not been.
         remoteSize.connectionReplaced()
-        sizeReportFollowUp.connectionReplaced()
         sizeCheckGeneration += 1
         Task {
             do {
@@ -237,7 +237,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
                 case .rlogin: conn = try await connectRlogin(cols: grid.cols, rows: grid.rows)
                 case .mosh:   conn = try await connectMosh(cols: grid.cols, rows: grid.rows)
                 case .serial: conn = try connectSerial()
-                default:      conn = try await connectSSH(cols: grid.cols, rows: grid.rows)
+                default:      conn = try await connectSSH(cols: grid.cols, rows: grid.rows,
+                                                           cellWidth: cell.0, cellHeight: cell.1)
                 }
                 self.connection = conn
                 self.state = .connected
@@ -285,7 +286,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         return (resolvedConfig, resolvedChain)
     }
 
-    private func connectSSH(cols: Int, rows: Int) async throws -> any TerminalTransport {
+    private func connectSSH(cols: Int, rows: Int,
+                            cellWidth: Int, cellHeight: Int) async throws -> any TerminalTransport {
         let route = try await resolvedRoute()
         // A tmux launch keys on the SAVED session id, not this pane's runtime
         // id, so a reattach survives even an app relaunch — the strongest form
@@ -301,6 +303,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
             config: route.config,
             cols: cols,
             rows: rows,
+            cellWidth: cellWidth,
+            cellHeight: cellHeight,
             hostKeys: app?.hostKeyVerification,
             jumps: route.jumps,
             launchCommand: launch,
@@ -678,18 +682,17 @@ extension TerminalTab {
             guard let self else { return }
             var bytes = Data(data)
             Task { @MainActor in
-                // A size report states what the PTY was last told, never a
-                // size of its own: tmux believes the report over the PTY, so
-                // any difference strands it at the wrong size. See SizeReport.
-                if let told = self.remoteSize.told {
-                    let fixed = SizeReport.rewrite(Array(bytes), cols: told.cols, rows: told.rows)
-                    if fixed.count != bytes.count || !fixed.elementsEqual(bytes) {
-                        sizeLog.notice("size report rewritten to \(told.cols)x\(told.rows): \(String(decoding: bytes, as: UTF8.self).debugDescription, privacy: .public)")
-                        bytes = Data(fixed)
+                // A remote with a PTY size reads its size from the PTY and
+                // from nowhere else; an answer to "how big are you?" can
+                // only contradict it. See SizeReport. A serial line has no
+                // PTY size, so there the answer is the only source and stays.
+                if self.config.sessionKind != .serial {
+                    let kept = SizeReport.strip(Array(bytes))
+                    if kept.count != bytes.count {
+                        sizeLog.notice("size report withheld: \(String(decoding: bytes, as: UTF8.self).debugDescription, privacy: .public)")
+                        bytes = Data(kept)
+                        if bytes.isEmpty { return }
                     }
-                }
-                if SizeReport.contains(Array(bytes)) {
-                    self.sizeReportFollowUp.replied(at: ProcessInfo.processInfo.systemUptime)
                 }
                 if case .closed = self.state {
                     // Nothing can be typed into a dead session, so the only keys
@@ -874,16 +877,11 @@ extension TerminalTab {
         remoteSize.sent(cols: grid.cols, rows: grid.rows)
     }
 
-    /// Resize the remote PTY, and if a size reply may still be on its way,
-    /// follow it with a report of the new size so the stale one is not the
-    /// last word. See SizeReport.
+    /// Resize the remote PTY, with the cell size so it has a pixel size too.
     @MainActor
     fileprivate func sendRemoteSize(_ connection: any TerminalTransport, cols: Int, rows: Int) {
-        connection.resize(cols: cols, rows: rows)
-        guard sizeReportFollowUp.needsReport(resizeAt: ProcessInfo.processInfo.systemUptime)
-        else { return }
-        connection.write(Data(SizeReport.report(cols: cols, rows: rows)))
-        sizeLog.notice("size report sent after resize to \(cols)x\(rows)")
+        let cell = engine.engineCellPixels ?? (0, 0)
+        connection.resize(cols: cols, rows: rows, cellWidth: cell.0, cellHeight: cell.1)
     }
 
     /// Send the terminal's real grid if the remote was last told anything else.
@@ -933,8 +931,26 @@ extension TerminalTab {
                     sizeLog.notice("refit terminal to its pane: \(mismatch, privacy: .public)")
                 }
                 self.reconcileRemoteSize(onlyIfSettled: true)
+                self.sizeWatchTicks += 1
+                if self.sizeWatchTicks % 5 == 0 { self.repeatRemoteSize() }
             }
         }
+    }
+
+    /// Send the remote the size it was already told.
+    ///
+    /// `RemoteSizeTracker` knows what was sent, not what arrived. On
+    /// 2026-12-09 a reconnect after sleep left the PTY at 207x52 while every
+    /// record here said 207x115, and nothing could notice. Repeating the size
+    /// costs one small packet and changes nothing when it did arrive: a PTY
+    /// set to the size it already has raises no signal. When it did not, this
+    /// is what puts it right, within ten seconds.
+    @MainActor
+    fileprivate func repeatRemoteSize() {
+        guard state == .connected, let connection, let told = remoteSize.told,
+              let local = engine.engineMeasuredGrid,
+              local.cols == told.cols, local.rows == told.rows else { return }
+        sendRemoteSize(connection, cols: told.cols, rows: told.rows)
     }
 
     @MainActor
