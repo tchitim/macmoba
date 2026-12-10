@@ -50,6 +50,8 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     private var userClosed = false
     /// What the remote was last told its size is; see RemoteSizeTracker.
     private var remoteSize = RemoteSizeTracker()
+    /// Whether a resize may overtake a size reply. See SizeReport.
+    fileprivate var sizeReportFollowUp = SizeReportFollowUp()
     /// Bumped whenever a newer round of size checks supersedes the pending one.
     private var sizeCheckGeneration = 0
     /// Checks the remote's size while connected; see RemoteSizeTracker.
@@ -225,6 +227,7 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         let grid = engine.engineGrid
         // Whatever the last connection was told, this one has not been.
         remoteSize.connectionReplaced()
+        sizeReportFollowUp.connectionReplaced()
         sizeCheckGeneration += 1
         Task {
             do {
@@ -685,6 +688,9 @@ extension TerminalTab {
                         bytes = Data(fixed)
                     }
                 }
+                if SizeReport.contains(Array(bytes)) {
+                    self.sizeReportFollowUp.replied(at: ProcessInfo.processInfo.systemUptime)
+                }
                 if case .closed = self.state {
                     // Nothing can be typed into a dead session, so the only keys
                     // that mean anything are the two ways out of it.
@@ -708,7 +714,7 @@ extension TerminalTab {
             // dead one; a size sent there is lost, so it must not be recorded
             // as told. The connect path sends the size once it is up.
             guard self.state == .connected, let connection = self.connection else { return }
-            connection.resize(cols: cols, rows: rows)
+            self.sendRemoteSize(connection, cols: cols, rows: rows)
             self.remoteSize.sent(cols: cols, rows: rows)
             // The engine reports each grid change once, from its own thread;
             // nothing promises this is the newest. Check against the grid
@@ -862,9 +868,22 @@ extension TerminalTab {
     /// implicit resize chain can be missed.
     @MainActor
     func syncRemoteSize() {
-        guard state == .connected, let grid = engine.engineMeasuredGrid else { return }
-        connection?.resize(cols: grid.cols, rows: grid.rows)
+        guard state == .connected, let connection,
+              let grid = engine.engineMeasuredGrid else { return }
+        sendRemoteSize(connection, cols: grid.cols, rows: grid.rows)
         remoteSize.sent(cols: grid.cols, rows: grid.rows)
+    }
+
+    /// Resize the remote PTY, and if a size reply may still be on its way,
+    /// follow it with a report of the new size so the stale one is not the
+    /// last word. See SizeReport.
+    @MainActor
+    fileprivate func sendRemoteSize(_ connection: any TerminalTransport, cols: Int, rows: Int) {
+        connection.resize(cols: cols, rows: rows)
+        guard sizeReportFollowUp.needsReport(resizeAt: ProcessInfo.processInfo.systemUptime)
+        else { return }
+        connection.write(Data(SizeReport.report(cols: cols, rows: rows)))
+        sizeLog.notice("size report sent after resize to \(cols)x\(rows)")
     }
 
     /// Send the terminal's real grid if the remote was last told anything else.
@@ -878,7 +897,7 @@ extension TerminalTab {
         let fix = onlyIfSettled ? remoteSize.reconcileIfSettled(local: local)
                                 : remoteSize.reconcile(local: local)
         guard let size = fix else { return }
-        connection.resize(cols: size.cols, rows: size.rows)
+        sendRemoteSize(connection, cols: size.cols, rows: size.rows)
         // A correction means a size event went missing somewhere. Say so, so
         // the next report shows which path failed.
         let route = onlyIfSettled ? "watch" : "after event"

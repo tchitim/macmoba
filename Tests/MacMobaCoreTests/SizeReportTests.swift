@@ -30,3 +30,38 @@ final class SizeReportTests: XCTestCase {
                        "\u{1B}[8;20;10t\u{1B}[8;20;10t")
     }
 }
+
+/// A reply that a resize overtakes must be followed by a report of the new size.
+final class SizeReportFollowUpTests: XCTestCase {
+    /// The bug: a 44x14 reply, then 159x45 a moment later.
+    func testAResizeRightAfterAReplyIsFollowedUp() {
+        var followUp = SizeReportFollowUp()
+        followUp.replied(at: 100)
+        XCTAssertTrue(followUp.needsReport(resizeAt: 100.2))
+    }
+
+    /// No reply, no follow-up: a shell must not have a report typed into it.
+    func testNoReplyMeansNoReport() {
+        XCTAssertFalse(SizeReportFollowUp().needsReport(resizeAt: 5))
+    }
+
+    func testALaterResizeIsLeftAlone() {
+        var followUp = SizeReportFollowUp()
+        followUp.replied(at: 100)
+        XCTAssertFalse(followUp.needsReport(resizeAt: 100 + SizeReportFollowUp.window + 1))
+    }
+
+    func testANewConnectionForgetsTheReply() {
+        var followUp = SizeReportFollowUp()
+        followUp.replied(at: 100)
+        followUp.connectionReplaced()
+        XCTAssertFalse(followUp.needsReport(resizeAt: 100.2))
+    }
+
+    func testReportAndDetection() {
+        XCTAssertEqual(String(decoding: SizeReport.report(cols: 159, rows: 45), as: UTF8.self),
+                       "\u{1B}[8;45;159t")
+        XCTAssertTrue(SizeReport.contains(Array("x\u{1B}[8;14;44t".utf8)))
+        XCTAssertFalse(SizeReport.contains(Array("\u{1B}[18t".utf8)))
+    }
+}

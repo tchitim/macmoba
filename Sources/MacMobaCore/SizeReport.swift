@@ -57,3 +57,61 @@ public enum SizeReport {
         return i + 1
     }
 }
+
+// Rewriting the reply is not enough on its own (seen 2026-12-10 20:54). A
+// reply is true when it is written and can be stale by the time it is read.
+// A background tab connected at a placeholder size, so tmux's one size query
+// waited until the tab was shown. The tab answered while its pane was still
+// mid-layout at 44x14, then sent the real 159x45 a moment later. The
+// window-change resizes the PTY at once, but the reply waits in the PTY's
+// input until tmux reads it. tmux took the SIGWINCH first and the 44x14 reply
+// after it, and stayed at 44x14 with the PTY at 159x45.
+//
+// tmux asks once, at attach, but accepts a report at any time, and applies
+// them in the order they arrive (checked against tmux 3.6a on an isolated
+// server). So a resize sent shortly after a reply is followed by a report of
+// the new size, which reaches tmux after the stale one and overrides it. The
+// follow-up is unasked input: harmless to a program that just asked for the
+// size, but typed garbage to a shell. It is therefore sent only within a
+// short window after a reply.
+
+extension SizeReport {
+    /// The report announcing `cols` x `rows`.
+    public static func report(cols: Int, rows: Int) -> [UInt8] {
+        Array("\u{1B}[8;\(rows);\(cols)t".utf8)
+    }
+
+    /// Whether `bytes` carries a size report.
+    public static func contains(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count >= 8, bytes.contains(0x1B) else { return false }
+        return bytes.indices.contains { reportEnd(bytes, at: $0) != nil }
+    }
+}
+
+/// When a resize must be followed by a fresh size report.
+public struct SizeReportFollowUp: Equatable, Sendable {
+    /// How long after a reply a resize may still overtake it. The race is
+    /// one round trip, so this is generous.
+    public static let window: Double = 3
+
+    private var lastReply: Double?
+
+    public init() {}
+
+    /// The terminal answered a size query at `time` (seconds, monotonic).
+    public mutating func replied(at time: Double) {
+        lastReply = time
+    }
+
+    /// A new connection has no reply in flight.
+    public mutating func connectionReplaced() {
+        lastReply = nil
+    }
+
+    /// Whether a resize sent at `time` could reach the remote before a reply
+    /// already on its way, and so needs a report behind it.
+    public func needsReport(resizeAt time: Double) -> Bool {
+        guard let lastReply else { return false }
+        return time - lastReply >= 0 && time - lastReply <= Self.window
+    }
+}
