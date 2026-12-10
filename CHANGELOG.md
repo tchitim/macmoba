@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.18
+
+**tmux stays at the size of its pane.**
+
+- **The cause of tmux drawing into a corner is fixed.** MacMoba told the
+  remote how many rows and columns the terminal had, but not its size in
+  pixels. tmux treats that as a terminal it has to question, and asked
+  for the size again after every resize. An answer that arrived after a
+  newer resize left tmux at the old size. The pixel size is now sent, as
+  Terminal and iTerm do, and tmux no longer asks.
+- The terminal no longer answers a remote program's "how big are you?"
+  with rows and columns. The remote reads those from the connection,
+  which is the copy MacMoba keeps correct. Serial sessions still answer.
+- The size is sent again every ten seconds, so one that failed to arrive
+  is corrected without resizing the window.
+- 3.15 and 3.17 tried to correct the answer instead. That did not work
+  and is removed.
+
 ## 3.17
 
 **tmux no longer gets stuck small when a background tab is first shown.**
