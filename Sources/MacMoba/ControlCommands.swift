@@ -85,6 +85,31 @@ extension AppState {
             window.openTab(for: session)
             return .success(json: jsonString(["opened": session.name]))
 
+        #if DEBUG
+        // Debug builds only: bring a tab to the front, so a reproduction can
+        // show a tab that connected in the background.
+        case "select-tab":
+            guard let window = windows.first,
+                  let index = request.args["tab"].flatMap(Int.init),
+                  window.tabs.indices.contains(index) else {
+                return .failure("select-tab needs --tab <index>")
+            }
+            window.selectedTabID = window.tabs[index].id
+            return .success(json: jsonString(["selected": index]))
+
+        // Debug builds only: resize the main window, so a reproduction can
+        // drive the burst of sizes a dragged or restored window produces.
+        case "resize-window":
+            guard let width = request.args["w"].flatMap(Double.init),
+                  let height = request.args["h"].flatMap(Double.init),
+                  let nsWindow = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain })
+            else { return .failure("resize-window needs --w and --h, and a window") }
+            var frame = nsWindow.frame
+            frame.size = NSSize(width: width, height: height)
+            nsWindow.setFrame(frame, display: true)
+            return .success(json: jsonString(["w": width, "h": height]))
+        #endif
+
         case "open-url":
             // The browser-surface command: an agent opens a page in a real web
             // tab — optionally tunnelled through a named SSH session's SOCKS

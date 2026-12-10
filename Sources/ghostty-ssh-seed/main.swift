@@ -17,5 +17,16 @@ data.sessions = [
     SessionConfig(name: "ghostty-ssh-test", host: "127.0.0.1", port: 2224,
                   username: "tester", password: "secret")
 ]
+// An optional second argument is a command to run on connect. It adds two
+// sessions that run it, for reproducing what tmux does when a tab connects
+// in the background and is shown later.
+if CommandLine.arguments.count > 2 {
+    for name in ["tmux-a", "tmux-b"] {
+        var session = SessionConfig(name: name, host: "127.0.0.1", port: 2224,
+                                    username: "tester", password: "secret")
+        session.onConnectCommands = CommandLine.arguments[2] + " " + name
+        data.sessions.append(session)
+    }
+}
 try vault.save(data)
 print("seeded \(dir.path) with \(data.sessions.count) session(s)")

@@ -430,6 +430,17 @@ final class AppState: ObservableObject {
             guard let self else { return .down(reason: "quitting") }
             return await self.probeViaJumpChain(session)
         }
+        #if DEBUG
+        // Debug builds only: unlock a throwaway vault without the UI, so a
+        // reproduction can be driven entirely through the control socket.
+        // After the window exists, as a typed password would be: restoring
+        // the last tabs hangs off the window seeing the unlock.
+        if let password = ProcessInfo.processInfo.environment["MACMOBA_DEBUG_UNLOCK"] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                self?.unlockVault(masterPassword: password)
+            }
+        }
+        #endif
     }
 
     var vaultExists: Bool { vault.status != .none }
