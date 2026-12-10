@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.16
+
+**Sorting by date shows the newest item first, folder or file.**
+
+- Date sorts used to list every folder above every file, so a file saved
+  a minute ago could sit below year-old folders. Folders and files are now
+  mixed by date. Name, size and kind sorts still put folders first.
+
 ## 3.15
 
 **tmux no longer draws into a corner after a resize.**
