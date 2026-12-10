@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.17
+
+**tmux no longer gets stuck small when a background tab is first shown.**
+
+- A tab that connected in the background answered tmux's size question
+  while it was still being laid out, then sent its real size a moment
+  later. tmux could read the old answer last and stay at the small size,
+  drawing in the top-left corner. After a resize that follows an answer
+  closely, the terminal now sends its size again, so the right one is
+  what tmux reads last.
+
 ## 3.16
 
 **Sorting by date shows the newest item first, folder or file.**
