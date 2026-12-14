@@ -283,7 +283,37 @@ final class SFTPPacketHandler: ChannelDuplexHandler {
             context.close(promise: nil)
             return
         }
+        compactAccumulator()
     }
+
+    /// Drop what has been parsed.
+    ///
+    /// Reading only moves the buffer's read position; nothing is released
+    /// until this is done. Without it every byte the server ever sent stayed
+    /// in memory, and once a connection had carried 4 GB the write position
+    /// passed what a ByteBuffer can index and the app trapped (3.18, after
+    /// four days up).
+    private func compactAccumulator() {
+        guard var acc = accumulator, acc.readerIndex > 0 else { return }
+        accumulator = nil  // sole owner, so the calls below work in place
+        if acc.readableBytes == 0 {
+            // Nearly always: replies arrive whole. Start again small rather
+            // than keep whatever one large directory listing grew it to.
+            if acc.capacity > Self.idleCapacity {
+                acc = ByteBufferAllocator().buffer(capacity: 4096)
+            } else {
+                acc.clear()
+            }
+        } else {
+            acc.discardReadBytes()
+        }
+        accumulator = acc
+    }
+
+    private static let idleCapacity = 64 * 1024
+
+    /// Bytes held waiting for the rest of a packet. For tests.
+    var bufferedExtent: Int { accumulator?.writerIndex ?? 0 }
 
     /// OpenSSH refuses anything over 256 KB; this leaves room for servers that
     /// are looser about directory listings without leaving it unbounded.
