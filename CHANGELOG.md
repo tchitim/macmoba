@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.19
+
+**A crash after days of use is fixed.**
+
+- **MacMoba no longer quits when a file panel has been open a long
+  time.** The file panel kept everything the server had ever sent it.
+  Memory grew for as long as the connection stayed open, and once one
+  connection had received 4 GB the app crashed. Data is now released as
+  soon as it has been read.
+
 ## 3.18
 
 **tmux stays at the size of its pane.**
