@@ -1405,7 +1405,21 @@ bool macmoba_rdp_request_file_range(MacMobaRDP *rdp, uint32_t requestId,
     request.nPositionLow = (UINT32)(offset & 0xFFFFFFFF);
     request.nPositionHigh = (UINT32)(offset >> 32);
     request.cbRequested = length;
-    return rdp->cliprdr->ClientFileContentsRequest(rdp->cliprdr, &request) == CHANNEL_RC_OK;
+    if (rdp->cliprdr->ClientFileContentsRequest(rdp->cliprdr, &request) == CHANNEL_RC_OK)
+        return true;
+
+    // Never sent, so no response will come to free the slot. Left taken, 32
+    // failed sends used up every slot and no file could be pasted from this
+    // connection again.
+    EnterCriticalSection(&rdp->clipboardLock);
+    for (size_t i = 0; i < ARRAYSIZE(rdp->fileRequests); i++) {
+        if (rdp->fileRequests[i].active && rdp->fileRequests[i].streamId == streamId) {
+            rdp->fileRequests[i].active = false;
+            break;
+        }
+    }
+    LeaveCriticalSection(&rdp->clipboardLock);
+    return false;
 }
 
 void macmoba_rdp_set_clipboard_callback(MacMobaRDP *rdp,
