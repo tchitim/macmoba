@@ -692,10 +692,23 @@ public final class Vault {
         let out = try JSONEncoder().encode(file)
         let dir = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Written beside the vault, then renamed over it. rename(2) swaps the
+        // name in one step, so at every instant the path holds either the old
+        // vault or the new one. This used to delete the old file first and
+        // then move the new one in; a crash between the two left only the
+        // .tmp, the app saw no vault, offered to create one, and that wrote
+        // over the .tmp — every saved password gone.
         let tmp = fileURL.appendingPathExtension("tmp")
         try out.write(to: tmp, options: .atomic)
-        _ = try? FileManager.default.removeItem(at: fileURL)
-        try FileManager.default.moveItem(at: tmp, to: fileURL)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
+        guard rename(tmp.path, fileURL.path) == 0 else {
+            let code = errno
+            try? FileManager.default.removeItem(at: tmp)
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSFilePathErrorKey: fileURL.path,
+                NSUnderlyingErrorKey: NSError(domain: NSPOSIXErrorDomain, code: Int(code)),
+            ])
+        }
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     }
 }

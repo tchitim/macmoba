@@ -31,6 +31,27 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(loaded.sessions[0].host, "10.0.0.1")
     }
 
+    /// A save replaces the vault in one step and leaves nothing beside it.
+    func testSaveLeavesOneFileReadableOnlyByItsOwner() throws {
+        let url = tempVaultURL()
+        let vault = Vault(fileURL: url)
+        try vault.create(masterPassword: "correct-horse")
+        for round in 1...3 {
+            var data = try vault.getData()
+            data.sessions.append(SessionConfig(
+                id: "\(round)", name: "srv", host: "10.0.0.\(round)", port: 22,
+                username: "root", authType: "password", password: "p@ss"))
+            try vault.save(data)
+        }
+        let folder = url.deletingLastPathComponent()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path),
+                       ["vault.json"])
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions]
+        XCTAssertEqual((mode as? NSNumber)?.intValue, 0o600)
+        XCTAssertEqual(try Vault(fileURL: url).unlock(masterPassword: "correct-horse")
+            .sessions.count, 3)
+    }
+
     func testWrongPasswordRejected() throws {
         let url = tempVaultURL()
         let v1 = Vault(fileURL: url)
