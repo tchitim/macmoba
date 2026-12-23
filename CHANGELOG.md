@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.22
+
+- **Pasting a file from an RDP session no longer waits forever.** If the
+  server stops answering part-way through a file, the paste now fails
+  after 30 seconds instead of hanging, and the next one can start.
+
 ## 3.21
 
 - **Port forwards no longer fill memory on a slow link.** A forward read
