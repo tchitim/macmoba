@@ -235,6 +235,31 @@ public actor FTPClient {
     private var closed = false
     private let lost = ConnectionLost()
 
+    // One conversation at a time.
+    //
+    // Being an actor does not give that: an actor lets another call in at
+    // every `await`, and each command here awaits its reply. Two operations
+    // started together — several files dropped at once, or a folder opened
+    // during a transfer — both sent their command and then each read
+    // whichever reply came next, so one took the other's answer, or a file's
+    // bytes went to the wrong name. FTP has no request ids to tell them
+    // apart; the only fix is to finish one exchange before starting another.
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    private func exclusively<T>(_ body: () async throws -> T) async rethrows -> T {
+        if busy {
+            // Handed the turn directly by whoever finishes, in order.
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            busy = true
+        }
+        defer {
+            if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+        }
+        return try await body()
+    }
+
     /// False once the control connection has been seen to fail.
     ///
     /// FTP servers drop an idle control connection after a few minutes, which
@@ -462,7 +487,22 @@ public actor FTPClient {
         guard opening.isPreliminary || opening.isPositive else {
             throw FTPError.server(code: opening.code, message: opening.text)
         }
-        let result = try await body(data)
+        let result: T
+        do {
+            result = try await body(data)
+        } catch {
+            // Stopped part-way — cancelled, or a local file failed. The
+            // server still has a reply to send for the transfer it thinks is
+            // running, and it would be read as the answer to whatever command
+            // came next. Nothing says how long that reply will take or whether
+            // it comes at all, so the connection is given up instead; callers
+            // already reconnect when `isConnected` goes false.
+            if opening.isPreliminary {
+                lost.mark()
+                control.cancel()
+            }
+            throw error
+        }
         // 226/250 closes the transfer. A 4xx/5xx here means the payload was
         // incomplete even though bytes arrived, so it must not be swallowed.
         if opening.isPreliminary {
@@ -486,54 +526,64 @@ public actor FTPClient {
     // MARK: - Operations
 
     public func realpath(_ path: String) async throws -> String {
-        if path != "." && path != "" {
-            try await expect("CWD \(path)")
+        try await exclusively {
+            if path != "." && path != "" {
+                try await expect("CWD \(path)")
+            }
+            let reply = try await sendCommand("PWD")
+            guard reply.isPositive else {
+                throw FTPError.server(code: reply.code, message: reply.text)
+            }
+            // 257 "/home/user" is the current directory — the path is quoted, and
+            // a literal quote inside it is doubled.
+            guard let open = reply.text.firstIndex(of: "\"") else {
+                return reply.text.trimmingCharacters(in: .whitespaces)
+            }
+            let rest = reply.text[reply.text.index(after: open)...]
+            guard let close = rest.lastIndex(of: "\"") else { return String(rest) }
+            return String(rest[rest.startIndex..<close]).replacingOccurrences(of: "\"\"", with: "\"")
         }
-        let reply = try await sendCommand("PWD")
-        guard reply.isPositive else {
-            throw FTPError.server(code: reply.code, message: reply.text)
-        }
-        // 257 "/home/user" is the current directory — the path is quoted, and
-        // a literal quote inside it is doubled.
-        guard let open = reply.text.firstIndex(of: "\"") else {
-            return reply.text.trimmingCharacters(in: .whitespaces)
-        }
-        let rest = reply.text[reply.text.index(after: open)...]
-        guard let close = rest.lastIndex(of: "\"") else { return String(rest) }
-        return String(rest[rest.startIndex..<close]).replacingOccurrences(of: "\"\"", with: "\"")
     }
 
     public func list(_ path: String) async throws -> [SFTPItem] {
-        try await expect("CWD \(path)")
-        // MLSD is machine-readable and unambiguous; LIST is whatever the
-        // server's `ls` prints, and is only used when MLSD is absent.
-        let useMLSD = features.contains("MLSD")
-        let command = useMLSD ? "MLSD" : "LIST -a"
-        do {
-            let raw = try await withDataConnection(command) { try await self.readAll($0) }
-            let text = String(data: raw, encoding: .utf8)
-                ?? String(data: raw, encoding: .isoLatin1) ?? ""
-            return FTPProtocol.parseListing(text, isMLSD: useMLSD)
-        } catch let error as FTPError {
-            // Some servers reject the "-a" and answer 5xx; retry bare.
-            guard case .server = error, !useMLSD else { throw error }
-            let raw = try await withDataConnection("LIST") { try await self.readAll($0) }
-            let text = String(data: raw, encoding: .utf8)
-                ?? String(data: raw, encoding: .isoLatin1) ?? ""
-            return FTPProtocol.parseListing(text, isMLSD: false)
+        try await exclusively {
+            try await expect("CWD \(path)")
+            // MLSD is machine-readable and unambiguous; LIST is whatever the
+            // server's `ls` prints, and is only used when MLSD is absent.
+            let useMLSD = features.contains("MLSD")
+            let command = useMLSD ? "MLSD" : "LIST -a"
+            do {
+                let raw = try await withDataConnection(command) { try await self.readAll($0) }
+                let text = String(data: raw, encoding: .utf8)
+                    ?? String(data: raw, encoding: .isoLatin1) ?? ""
+                return FTPProtocol.parseListing(text, isMLSD: useMLSD)
+            } catch let error as FTPError {
+                // Some servers reject the "-a" and answer 5xx; retry bare.
+                guard case .server = error, !useMLSD else { throw error }
+                let raw = try await withDataConnection("LIST") { try await self.readAll($0) }
+                let text = String(data: raw, encoding: .utf8)
+                    ?? String(data: raw, encoding: .isoLatin1) ?? ""
+                return FTPProtocol.parseListing(text, isMLSD: false)
+            }
         }
     }
 
     public func mkdir(_ path: String) async throws {
-        try await expect("MKD \(path)")
+        try await exclusively {
+            try await expect("MKD \(path)")
+        }
     }
 
     public func removeFile(_ path: String) async throws {
-        try await expect("DELE \(path)")
+        try await exclusively {
+            try await expect("DELE \(path)")
+        }
     }
 
     public func removeDirectory(_ path: String) async throws {
-        try await expect("RMD \(path)")
+        try await exclusively {
+            try await expect("RMD \(path)")
+        }
     }
 
     public func removeDirectoryRecursively(_ path: String) async throws {
@@ -550,15 +600,22 @@ public actor FTPClient {
     }
 
     public func rename(_ oldPath: String, to newPath: String) async throws {
-        let from = try await sendCommand("RNFR \(oldPath)")
-        // 350 "go ahead" is the only reply that may be followed by RNTO.
-        guard from.code == 350 else {
-            throw FTPError.server(code: from.code, message: from.text)
+        try await exclusively {
+            let from = try await sendCommand("RNFR \(oldPath)")
+            // 350 "go ahead" is the only reply that may be followed by RNTO.
+            guard from.code == 350 else {
+                throw FTPError.server(code: from.code, message: from.text)
+            }
+            try await expect("RNTO \(newPath)")
         }
-        try await expect("RNTO \(newPath)")
     }
 
     public func size(_ path: String) async throws -> UInt64? {
+        try await exclusively { try await sizeInTurn(path) }
+    }
+
+    /// For a caller that already holds the turn.
+    private func sizeInTurn(_ path: String) async throws -> UInt64? {
         let reply = try await sendCommand("SIZE \(path)")
         guard reply.code == 213 else { return nil }
         return UInt64(reply.text.trimmingCharacters(in: .whitespaces))
@@ -569,7 +626,6 @@ public actor FTPClient {
         to localURL: URL,
         progress: (@Sendable (UInt64, UInt64?) -> Void)? = nil
     ) async throws {
-        let total = try? await size(remotePath)
         FileManager.default.createFile(atPath: localURL.path, contents: nil)
         DownloadQuarantine.mark(localURL)
         guard let file = FileHandle(forWritingAtPath: localURL.path) else {
@@ -577,14 +633,17 @@ public actor FTPClient {
         }
         defer { try? file.close() }
 
-        var written: UInt64 = 0
-        try await withDataConnection("RETR \(remotePath)") { stream in
-            while let chunk = try await stream.receive() {
-                try Task.checkCancellation()
-                if chunk.isEmpty { continue }
-                try file.write(contentsOf: chunk)
-                written += UInt64(chunk.count)
-                progress?(written, total ?? nil)
+        try await exclusively {
+            let total = try? await sizeInTurn(remotePath)
+            var written: UInt64 = 0
+            try await withDataConnection("RETR \(remotePath)") { stream in
+                while let chunk = try await stream.receive() {
+                    try Task.checkCancellation()
+                    if chunk.isEmpty { continue }
+                    try file.write(contentsOf: chunk)
+                    written += UInt64(chunk.count)
+                    progress?(written, total ?? nil)
+                }
             }
         }
     }
@@ -601,20 +660,22 @@ public actor FTPClient {
         let total = (try? FileManager.default
             .attributesOfItem(atPath: localURL.path)[.size] as? UInt64) ?? nil
 
-        var sent: UInt64 = 0
-        try await withDataConnection("STOR \(remotePath)") { stream in
-            while true {
-                try Task.checkCancellation()
-                let chunk = try file.read(upToCount: Self.chunkSize) ?? Data()
-                if chunk.isEmpty { break }
-                try await stream.send(chunk)
-                sent += UInt64(chunk.count)
-                progress?(sent, total)
+        try await exclusively {
+            var sent: UInt64 = 0
+            try await withDataConnection("STOR \(remotePath)") { stream in
+                while true {
+                    try Task.checkCancellation()
+                    let chunk = try file.read(upToCount: Self.chunkSize) ?? Data()
+                    if chunk.isEmpty { break }
+                    try await stream.send(chunk)
+                    sent += UInt64(chunk.count)
+                    progress?(sent, total)
+                }
+                // The transfer ends when the data connection closes, so it has
+                // to be closed BEFORE the completion reply is read — otherwise
+                // both sides wait for the other.
+                stream.cancel()
             }
-            // The transfer ends when the data connection closes, so it has to
-            // be closed BEFORE the completion reply is read — otherwise both
-            // sides wait for the other.
-            stream.cancel()
         }
     }
 
