@@ -89,6 +89,8 @@ final class GlueHandler: ChannelDuplexHandler {
     func handlerAdded(context: ChannelHandlerContext) {
         self.context = context
         drainPending()
+        // Until now the partner saw us as able to take anything.
+        if context.channel.isWritable { partner?.partnerCanTakeMore() }
         if partnerClosed { context.close(promise: nil) }
         else if partnerStoppedSending { closeOutput(context) }
     }
@@ -110,6 +112,41 @@ final class GlueHandler: ChannelDuplexHandler {
     func channelInactive(context: ChannelHandlerContext) {
         partner?.partnerDidClose()
         context.fireChannelInactive()
+    }
+
+    // MARK: Flow control
+    //
+    // Read from one side only as fast as the other can take it. Without this
+    // a fast source feeding a slow destination — a large download through a
+    // forward to a slow client, or an upload onto a slow link — was read as
+    // fast as it arrived and queued in memory, the whole file if need be.
+    // Holding back the read lets TCP, or the SSH channel window, slow the
+    // sender instead.
+
+    /// A read was asked for while the partner could not take more.
+    private var readHeldBack = false
+
+    private var canTakeMore: Bool { context?.channel.isWritable ?? true }
+
+    func read(context: ChannelHandlerContext) {
+        if partner?.canTakeMore ?? true {
+            context.read()
+        } else {
+            readHeldBack = true
+        }
+    }
+
+    func channelWritabilityChanged(context: ChannelHandlerContext) {
+        if context.channel.isWritable { partner?.partnerCanTakeMore() }
+        context.fireChannelWritabilityChanged()
+    }
+
+    private func partnerCanTakeMore() {
+        onOwnLoop { [self] in
+            guard readHeldBack else { return }
+            readHeldBack = false
+            context?.read()
+        }
     }
 
     /// Half-close is where the interesting failure was.
