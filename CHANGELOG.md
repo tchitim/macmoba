@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.21
+
+- **Port forwards no longer fill memory on a slow link.** A forward read
+  data as fast as it arrived and held whatever the other side had not
+  taken yet, a whole large file if need be. It now waits for room, which
+  slows the sender instead. Local, remote and dynamic forwards alike.
+- **Pasting files from an RDP session keeps working after failed
+  requests.** A request that could not be sent kept its place in a list
+  of 32, and after 32 of them no file could be pasted from that
+  connection.
+
 ## 3.20
 
 **Three ways to lose data are closed.**
