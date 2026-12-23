@@ -433,11 +433,11 @@ public final class SFTPClient {
     private let handler: SFTPPacketHandler
 
     /// Chunk size for READ/WRITE. 32 KB is the universally safe SFTP maximum.
-    private static let chunkSize = 32 * 1024
+    static let chunkSize = 32 * 1024
     /// Reads kept in flight at once, so a transfer is not one round trip per
     /// chunk. 16 x 32 KB is half a megabyte outstanding — enough to fill a
     /// LAN or VPN link without asking a server for an unreasonable backlog.
-    private static let readWindow = 16
+    static let readWindow = 16
     /// Writes kept in flight at once, for the same reason and the same size.
     private static let writeWindow = 16
 
@@ -519,12 +519,12 @@ public final class SFTPClient {
     ///
     /// `request` awaits its own answer, which is right for everything that
     /// asks one question; a pipelined download needs the future itself.
-    private func enqueueRead(handle: Data, offset: UInt64) async throws
+    private func enqueueRead(handle: Data, offset: UInt64, length: Int) async throws
         -> EventLoopFuture<SFTPResponse> {
         var body = channel.allocator.buffer(capacity: 256)
         body.writeSFTPData(handle)
         body.writeInteger(offset)
-        body.writeInteger(UInt32(Self.chunkSize))
+        body.writeInteger(UInt32(length))
         return try await enqueue(PacketType.read, body)
     }
 
@@ -664,48 +664,87 @@ public final class SFTPClient {
         }
         defer { try? file.close() }
 
-        // Reads are pipelined: a window of requests is in flight at once and
-        // the replies are written in order.
-        //
-        // One 32 KB read at a time meant a round trip per chunk — 6,800 of
-        // them for a 214 MB file, so even a 5 ms link spent half a minute
-        // doing nothing but waiting, and the panel looked hung. The packet
-        // layer already multiplexes on request id; only this loop was serial.
+        let end = try await Self.pipelinedRead(
+            total: total ?? nil,
+            request: { offset, length in
+                let future = try await self.enqueueRead(handle: handle, offset: offset,
+                                                        length: length)
+                return { try await future.get() }
+            },
+            write: { offset, data in
+                // Written at the offset it was asked for, not wherever the
+                // handle happens to sit.
+                try file.seek(toOffset: offset)
+                try file.write(contentsOf: data)
+            },
+            progress: { done in progress?(done, total ?? nil) })
+        try file.truncate(atOffset: end)
+    }
+
+    /// Read a file through a window of requests, in order, and return its
+    /// length.
+    ///
+    /// Reads are pipelined: a window of requests is in flight at once and the
+    /// replies are written in order. One 32 KB read at a time meant a round
+    /// trip per chunk — 6,800 of them for a 214 MB file, so even a 5 ms link
+    /// spent half a minute doing nothing but waiting, and the panel looked
+    /// hung. The packet layer already multiplexes on request id.
+    ///
+    /// Separate from `download` so it can be run against a server that
+    /// misbehaves on purpose.
+    ///
+    /// - Parameter request: sends one read now and returns how to wait for
+    ///   its answer.
+    static func pipelinedRead(
+        total: UInt64?,
+        window: Int = SFTPClient.readWindow,
+        chunkSize: Int = SFTPClient.chunkSize,
+        request: (UInt64, Int) async throws -> () async throws -> SFTPResponse,
+        write: (UInt64, Data) throws -> Void,
+        progress: (UInt64) -> Void
+    ) async throws -> UInt64 {
         var offset: UInt64 = 0
         var reachedEnd = false
+        // How much each read asks for. Shrinks to what the server actually
+        // gives, so a server with a smaller limit still gets a full window of
+        // useful requests instead of one usable answer per window.
+        var chunk = chunkSize
         while !reachedEnd {
             try Task.checkCancellation()
 
             // Issue the window, then take the answers in order. Requests go
             // out before any is awaited, which is the whole point.
-            var futures: [(offset: UInt64, future: EventLoopFuture<SFTPResponse>)] = []
+            var answers: [(offset: UInt64, wait: () async throws -> SFTPResponse)] = []
             var planned = offset
-            for _ in 0..<Self.readWindow {
+            for _ in 0..<window {
                 if let total, planned >= total { break }
-                let at = planned
-                futures.append((at, try await enqueueRead(handle: handle, offset: at)))
-                planned += UInt64(Self.chunkSize)
+                answers.append((planned, try await request(planned, chunk)))
+                planned += UInt64(chunk)
             }
-            if futures.isEmpty { break }
+            if answers.isEmpty { break }
 
-            for (at, future) in futures {
-                let response = try await future.get()
-                switch response {
+            var shortRead = false
+            for (at, wait) in answers {
+                switch try await wait() {
                 case .fileData(let data):
-                    // Written at the offset it was asked for, not wherever the
-                    // handle happens to sit: a short read earlier in the window
-                    // would otherwise silently shift everything after it.
-                    try file.seek(toOffset: at)
-                    try file.write(contentsOf: data)
-                    let end = at + UInt64(data.count)
-                    if end > offset { offset = end }
-                    progress?(offset, total ?? nil)
-                    // A server may answer with less than was asked for. The
-                    // gap is picked up by the next window, which restarts from
-                    // the highest byte actually written.
-                    if data.count < Self.chunkSize {
-                        reachedEnd = total.map { offset >= $0 } ?? false
-                        if !reachedEnd { planned = offset }
+                    try write(at, data)
+                    offset = at + UInt64(data.count)
+                    progress(offset)
+                    // A server may answer with less than was asked for; some
+                    // NAS and appliance servers cap a read at 8 or 16 KB. The
+                    // rest of this chunk has then not been read by anyone:
+                    // the next request in the window starts a full chunk
+                    // later. Taking that one next left a hole of stale bytes
+                    // in a file of the right length, reported as complete.
+                    // So the window is abandoned here and the next one starts
+                    // from the last byte that really arrived. Its remaining
+                    // answers are for offsets that will be asked for again.
+                    if data.count < chunk {
+                        shortRead = true
+                        if let total, offset >= total { reachedEnd = true }
+                        // Nothing at all is how some servers say "the end".
+                        if data.isEmpty { reachedEnd = true }
+                        if !reachedEnd { chunk = data.count }
                     }
                 case .status(let code, let message):
                     guard code == 1 else {
@@ -715,11 +754,11 @@ public final class SFTPClient {
                 default:
                     throw SFTPError.protocolError("READ: expected DATA or STATUS")
                 }
-                if reachedEnd { break }
+                if reachedEnd || shortRead { break }
             }
             if let total, offset >= total { reachedEnd = true }
         }
-        try file.truncate(atOffset: offset)
+        return offset
     }
 
     public func upload(
