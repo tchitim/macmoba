@@ -171,6 +171,10 @@ final class RDPTab: NSObject, ObservableObject, Identifiable {
                 return macmoba_rdp_request_file_range(OpaquePointer(client), requestId,
                                                       index, offset, length)
             }
+            fileTransfers.abandonRequest = { [weak self] requestId in
+                guard let self, let client = self.rdp else { return }
+                macmoba_rdp_cancel_file_request(OpaquePointer(client), requestId)
+            }
         }
 
         // Shared folders become redirected drives. The C strings must outlive

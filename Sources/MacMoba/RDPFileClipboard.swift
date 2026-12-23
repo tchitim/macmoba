@@ -25,16 +25,26 @@ final class RDPFileTransfers {
     /// enough that a stalled transfer is noticed quickly.
     private static let chunkSize: UInt32 = 64 * 1024
 
+    /// How long one chunk may take. The server answers a read from its own
+    /// disk, so this is far longer than a working session needs; it exists
+    /// for the server that never answers at all. Without it the paste waited
+    /// forever, and each such request kept one of the session's 32 slots.
+    static let chunkTimeout: Duration = .seconds(30)
+
     private var nextRequestId: UInt32 = 1
     private var waiting: [UInt32: CheckedContinuation<Data?, Never>] = [:]
+    private var timeouts: [UInt32: Task<Void, Never>] = [:]
 
     /// Whoever can actually talk to the session. Set by RDPTab.
     var requestRange: ((UInt32, UInt32, UInt64, UInt32) -> Bool)?
+    /// Tells the session to stop expecting an answer. Set by RDPTab.
+    var abandonRequest: ((UInt32) -> Void)?
 
     /// Called from the connection thread when a chunk arrives.
     nonisolated func deliver(requestId: UInt32, data: Data?, failed: Bool) {
         Task { @MainActor in
             guard let continuation = self.waiting.removeValue(forKey: requestId) else { return }
+            self.timeouts.removeValue(forKey: requestId)?.cancel()
             continuation.resume(returning: failed ? nil : data)
         }
     }
@@ -42,8 +52,18 @@ final class RDPFileTransfers {
     /// Cancel everything still outstanding — used when the session drops, so
     /// no promise is left waiting forever.
     func cancelAll() {
+        for (_, task) in timeouts { task.cancel() }
+        timeouts.removeAll()
         for (_, continuation) in waiting { continuation.resume(returning: nil) }
         waiting.removeAll()
+    }
+
+    /// The answer did not come. Fails the chunk, which fails the file.
+    private func giveUp(on requestId: UInt32) {
+        timeouts.removeValue(forKey: requestId)
+        guard let continuation = waiting.removeValue(forKey: requestId) else { return }
+        abandonRequest?(requestId)
+        continuation.resume(returning: nil)
     }
 
     private func fetchChunk(index: UInt32, offset: UInt64, length: UInt32) async -> Data? {
@@ -52,6 +72,11 @@ final class RDPFileTransfers {
         guard requestRange?(requestId, index, offset, length) == true else { return nil }
         return await withCheckedContinuation { continuation in
             waiting[requestId] = continuation
+            timeouts[requestId] = Task { [weak self] in
+                try? await Task.sleep(for: Self.chunkTimeout)
+                guard !Task.isCancelled else { return }
+                self?.giveUp(on: requestId)
+            }
         }
     }
 

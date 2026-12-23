@@ -1422,6 +1422,20 @@ bool macmoba_rdp_request_file_range(MacMobaRDP *rdp, uint32_t requestId,
     return false;
 }
 
+void macmoba_rdp_cancel_file_request(MacMobaRDP *rdp, uint32_t requestId)
+{
+    if (!rdp)
+        return;
+    EnterCriticalSection(&rdp->clipboardLock);
+    for (size_t i = 0; i < ARRAYSIZE(rdp->fileRequests); i++) {
+        if (rdp->fileRequests[i].active && rdp->fileRequests[i].requestId == requestId) {
+            rdp->fileRequests[i].active = false;
+            break;
+        }
+    }
+    LeaveCriticalSection(&rdp->clipboardLock);
+}
+
 void macmoba_rdp_set_clipboard_callback(MacMobaRDP *rdp,
                                         MacMobaRDPClipboardCallback onClipboard,
                                         MacMobaRDPImageCallback onImage)

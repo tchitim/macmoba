@@ -168,6 +168,10 @@ void macmoba_rdp_offer_all(MacMobaRDP *rdp, const char *paths, const char *utf8,
 bool macmoba_rdp_request_file_range(MacMobaRDP *rdp, uint32_t requestId,
                                     uint32_t index, uint64_t offset, uint32_t length);
 
+/// Give up on a request that has not been answered. Its slot is freed, and a
+/// reply that turns up afterwards is dropped rather than delivered.
+void macmoba_rdp_cancel_file_request(MacMobaRDP *rdp, uint32_t requestId);
+
 /// True once the server has opened the display-control channel, i.e. it can
 /// resize the session. Windows 8.1 / Server 2012 R2 and later.
 bool macmoba_rdp_can_resize(MacMobaRDP *rdp);
