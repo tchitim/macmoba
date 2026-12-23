@@ -1,5 +1,23 @@
 # Changelog
 
+## 3.20
+
+**Three ways to lose data are closed.**
+
+- **SFTP downloads from servers that send small pieces are complete.**
+  Some NAS and appliance servers return less than was asked for in one
+  read. MacMoba skipped the part left out, so the file had the right
+  size and the wrong contents, and the transfer still showed as done.
+  OpenSSH servers were not affected.
+- **FTP transfers no longer mix with each other.** Dropping several
+  files at once, or opening a folder during a transfer, could give one
+  operation another's answer, or write a file under the wrong name.
+  Operations now run one at a time. Cancelling a transfer reconnects.
+- **Saving the vault can no longer lose it.** The old file was deleted
+  before the new one was put in place. A crash between the two left no
+  vault, and creating a new one erased the saved copy. The new file now
+  replaces the old one in a single step.
+
 ## 3.19
 
 **A crash after days of use is fixed.**
