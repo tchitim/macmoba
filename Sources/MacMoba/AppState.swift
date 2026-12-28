@@ -502,7 +502,24 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Save what is being typed in every window's inspector.
+    func saveInspectorDrafts() {
+        for window in windows { window.inspector.saveNow() }
+    }
+
+    /// The session as it is stored now, with anything still being typed in an
+    /// inspector saved first. For handing to an editor or copying: the value a
+    /// button or menu was built with may be older than what was typed since.
+    func currentSession(id: String) -> SessionConfig? {
+        saveInspectorDrafts()
+        return data.sessions.first { $0.id == id }
+    }
+
     func lockVault() {
+        // First, while the key and the data are still here. A failure is
+        // reported but does not stop the lock.
+        saveInspectorDrafts()
+        for window in windows { window.inspector.forgetSaved() }
         for window in windows { window.closeAllTabs() }
         for (_, fwd) in activeForwards { fwd.stop() }
         activeForwards.removeAll()
@@ -524,6 +541,21 @@ final class AppState: ObservableObject {
             data.sessions.append(config)
         }
         persist()
+    }
+
+    /// Replace sessions that already exist, all in one write. Unlike the other
+    /// changes here, `data` is updated only once the write has succeeded, so
+    /// the caller can tell what is really saved.
+    func saveSessionEdits(_ edited: [SessionConfig]) throws {
+        guard unlocked else { throw VaultError.locked }
+        var updated = data
+        for session in edited {
+            if let i = updated.sessions.firstIndex(where: { $0.id == session.id }) {
+                updated.sessions[i] = session
+            }
+        }
+        try vault.save(updated)
+        data = updated
     }
 
     func deleteSession(_ config: SessionConfig) {

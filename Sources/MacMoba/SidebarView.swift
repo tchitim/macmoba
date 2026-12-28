@@ -467,7 +467,7 @@ struct SidebarView: View {
             }
             .contextMenu {
                 Button("Connect") { window.openTab(for: session) }
-                Button("Edit…") { editingSession = session }
+                Button("Edit…") { editingSession = app.currentSession(id: session.id) }
                 if session.sessionKind.authenticatesOverSSH {
                     Button("Server Monitor…") { monitoringSession = session }
                 }
@@ -475,8 +475,9 @@ struct SidebarView: View {
                 // exists whether or not the editor is confirmed, which is how
                 // Duplicate behaves everywhere else on the Mac.
                 Button("Duplicate") {
+                    guard let current = app.currentSession(id: session.id) else { return }
                     let copy = SessionDuplicate.copy(
-                        of: session, existingNames: app.data.sessions.map(\.name))
+                        of: current, existingNames: app.data.sessions.map(\.name))
                     app.upsertSession(copy)
                     window.selectedSessionID = copy.id
                     editingSession = copy
