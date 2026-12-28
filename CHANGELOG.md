@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.23
+
+- **The app no longer freezes while a terminal is scrolling.** Drawing
+  a terminal and updating its contents could end up waiting for each
+  other, and MacMoba then stopped responding until it was force quit.
+  Dragging a selection past the edge of a pane while output was still
+  arriving could set it off.
+
 ## 3.22
 
 - **Pasting a file from an RDP session no longer waits forever.** If the
