@@ -24,7 +24,7 @@ import SwiftUI
 
 @MainActor
 final class GhosttyEngine: NSObject, TerminalEngineView {
-    var engineOnInput: ((ArraySlice<UInt8>) -> Void)?
+    var engineOnInput: ((ArraySlice<UInt8>, TerminalInputSource) -> Void)?
     var engineOnResize: ((Int, Int) -> Void)?
     var engineOnTitle: ((String) -> Void)?
     var engineOnBell: (() -> Void)?
@@ -305,7 +305,7 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
         )
         super.init()
         deliverInput = { [weak self] data in
-            Task { @MainActor in self?.engineOnInput?(ArraySlice(data)) }
+            Task { @MainActor in self?.engineOnInput?(ArraySlice(data), .unknown) }
         }
         deliverResize = { [weak self] cols, rows in
             Task { @MainActor in self?.engineOnResize?(cols, rows) }

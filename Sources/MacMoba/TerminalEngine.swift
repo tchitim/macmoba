@@ -145,8 +145,9 @@ protocol TerminalEngineView: AnyObject {
     // method — and that is exactly the coupling this seam exists to remove.
 
     /// The user typed, pasted, or the terminal answered a device query. These
-    /// bytes go to the far end.
-    var engineOnInput: ((ArraySlice<UInt8>) -> Void)? { get set }
+    /// bytes go to the far end. Which of those it was matters to MultiExec;
+    /// see BroadcastFilter.
+    var engineOnInput: ((ArraySlice<UInt8>, TerminalInputSource) -> Void)? { get set }
     /// The grid changed, so the far end has to be told.
     var engineOnResize: ((Int, Int) -> Void)? { get set }
     var engineOnTitle: ((String) -> Void)? { get set }
@@ -215,7 +216,7 @@ extension TerminalEngineView {
 final class SwiftTermEngine: NSObject, TerminalEngineView {
     let view: TerminalView
 
-    var engineOnInput: ((ArraySlice<UInt8>) -> Void)?
+    var engineOnInput: ((ArraySlice<UInt8>, TerminalInputSource) -> Void)?
     var engineOnResize: ((Int, Int) -> Void)?
     var engineOnTitle: ((String) -> Void)?
     var engineOnBell: (() -> Void)?
@@ -321,7 +322,9 @@ final class SwiftTermEngine: NSObject, TerminalEngineView {
 // to find out that the user typed something.
 extension SwiftTermEngine: TerminalViewDelegate {
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        engineOnInput?(data)
+        // The terminal's own reports do not come this way; see
+        // ClipboardTerminalView.send(source:data:).
+        engineOnInput?(data, .user)
     }
 
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {

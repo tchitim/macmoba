@@ -305,6 +305,8 @@ When MultiExec is turned off, panes that were out only because they were opened 
 
 When something has been taken out, the toolbar icon changes to the **struck-through** antenna, so you can see this broadcast is not going everywhere.
 
+**Only what you type and paste is broadcast.** Mouse actions, and the answers a terminal gives by itself when a program asks it something, stay in their own pane. One exception: in a full-screen program that has not turned the mouse on, such as `less`, the wheel turns into arrow keys, and those are broadcast.
+
 Remote desktops and web tabs take no part in broadcasting — there is no stream of bytes to type into.
 
 
