@@ -368,21 +368,36 @@ final class WindowState: ObservableObject {
     /// Panes that `gatherTerminalsIntoGrid` pulled out of their own tabs, so
     /// switching MultiExec off can put them back exactly as they were and not
     /// disturb any pane the user split by hand.
-    private var gatheredPaneIDs: Set<UUID> = []
+    private var gathering = PaneGathering()
+
+    /// Switch MultiExec. The one way in for the toolbar, the menu and ⇧⌘B.
+    ///
+    /// Switching it on brings this window's terminal tabs together and lays
+    /// them out as a grid: broadcasting to sessions you cannot see is the
+    /// thing this is meant to avoid. Switching it off hands them back.
+    func setMultiExec(_ on: Bool) {
+        guard app.broadcastInput != on else { return }
+        app.broadcastInput = on
+        for window in PaneGathering.windowsToArrange(turningOn: on, in: self, all: app.windows) {
+            if on { window.gatherTerminalsIntoGrid() } else { window.scatterGatheredPanes() }
+        }
+    }
 
     /// Undo the gather: every pane that was pulled in gets its tab back.
     ///
     /// Also available on its own (File ▸ Move Panes to Separate Tabs), because
     /// a layout you cannot get out of is a trap.
     func scatterGatheredPanes() {
-        guard !gatheredPaneIDs.isEmpty else { return }
-        let ids = gatheredPaneIDs
-        gatheredPaneIDs = []
-        for tab in tabs where tab.hasTerminalPanes {
-            for pane in tab.panes where ids.contains(pane.id) {
-                movePaneToOwnTab(.terminal(pane), from: tab)
+        guard !gathering.gathered.isEmpty else { return }
+        // Read once, before anything moves: moving a pane adds a tab.
+        let before = tabs.map { ($0, SessionTab.contents($0.root)) }
+        let moves = gathering.scatter(tabs: before.map { $0.1.map(\.id) })
+        for ((tab, contents), moving) in zip(before, moves) {
+            for content in contents where moving.contains(content.id) {
+                movePaneToOwnTab(content, from: tab)
             }
         }
+        app.saveOpenWorkspace()
     }
 
     /// Split every pane of `tab` out into its own tab, keeping one behind.
@@ -390,10 +405,12 @@ final class WindowState: ObservableObject {
     /// Every pane, not every terminal — a remote desktop sharing the split is
     /// one of the things you are trying to separate.
     func ungroupPanes(of tab: SessionTab) {
-        for content in SessionTab.contents(tab.root).dropFirst() {
+        let contents = SessionTab.contents(tab.root)
+        for content in contents.dropFirst() {
             movePaneToOwnTab(content, from: tab)
         }
-        gatheredPaneIDs = []
+        // This tab's only: panes gathered into another one still go back.
+        gathering.forget(contents.map(\.id))
         app.saveOpenWorkspace()
     }
 
@@ -421,8 +438,9 @@ final class WindowState: ObservableObject {
             // Remembered so switching MultiExec off can hand them back. Only
             // panes that are not already here — re-merging a tab that was
             // never scattered would otherwise record the same pane twice.
-            let incoming = source.panes.map(\.id)
-            gatheredPaneIDs.formUnion(incoming)
+            // Every kind of pane, because the whole tab moves.
+            guard source.canSplit, destination.canSplit else { continue }
+            gathering.gather(SessionTab.contents(source.root).map(\.id))
             mergeTab(source, into: destination, axis: .horizontal)
         }
         selectedTabID = destination.id

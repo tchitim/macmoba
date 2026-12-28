@@ -172,8 +172,20 @@ struct MacMobaCommands: Commands {
             Button("Disconnect Tab") { window?.closeSelectedTab() }
                 .keyboardShortcut("w", modifiers: [.command, .shift])
                 .disabled(window?.selectedTab == nil)
-            Toggle("Broadcast Input (MultiExec)", isOn: $app.broadcastInput)
+            // With no terminal window in front (the Library, say) there is
+            // nothing to gather, so it cannot be switched on; switching it off
+            // must always work.
+            Toggle("Broadcast Input (MultiExec)", isOn: Binding(
+                get: { app.broadcastInput },
+                set: { on in
+                    if let window = window ?? (on ? nil : app.windows.first) {
+                        window.setMultiExec(on)
+                    } else if !on {
+                        app.broadcastInput = false
+                    }
+                }))
                 .keyboardShortcut("b", modifiers: [.command, .shift])
+                .disabled(window == nil && !app.broadcastInput)
             Divider()
             // Capturing input takes this Mac's own shortcuts away, so the way
             // out is documented where the behaviour is turned on.
