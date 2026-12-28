@@ -641,11 +641,16 @@ final class SessionTab: ObservableObject, Identifiable {
         // De-duplicated by id: a pane's terminal is ONE AppKit view, so if the
         // same pane were ever to appear twice in the tree, only one copy could
         // draw and the other would be a blank rectangle you cannot type into.
-        var seen = Set<UUID>()
-        let existing = panes.filter { seen.insert($0.id).inserted }
-        guard existing.count > 1 else { return }
+        //
+        // Every kind of pane, not just the terminals: one that is left out of
+        // the new tree is still connected and can never be reached again.
+        let contents = Self.contents(root)
+        let byID = Dictionary(contents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        guard let existing = GridLayout.order(of: contents.map(\.id),
+                                              terminals: Set(panes.map(\.id)))?
+            .compactMap({ byID[$0] }) else { return }
         let rows = GridLayout.rows(for: existing.count).map { indices -> Node in
-            var cells = indices.map { Node.leaf(.terminal(existing[$0])) }
+            var cells = indices.map { Node.leaf(existing[$0]) }
             // Pad a short last row so its terminal keeps the same width as the
             // ones above rather than spanning the whole window.
             while cells.count < GridLayout.panesPerRow {

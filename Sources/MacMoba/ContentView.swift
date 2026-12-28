@@ -89,19 +89,7 @@ struct ContentView: View {
             ToolbarItem(placement: .automatic) {
                 Toggle(isOn: Binding(
                     get: { app.broadcastInput },
-                    set: { on in
-                        app.broadcastInput = on
-                        // Switching it on brings the terminal tabs together and
-                        // lays them out as a grid: broadcasting to sessions you
-                        // cannot see is the thing this is meant to avoid.
-                        // Switching it off hands them back — a layout you
-                        // cannot get out of is a trap.
-                        if on {
-                            window.gatherTerminalsIntoGrid()
-                        } else {
-                            window.scatterGatheredPanes()
-                        }
-                    })) {
+                    set: { window.setMultiExec($0) })) {
                     Label("MultiExec", systemImage: app.broadcastInput && app.broadcastIsPartial
                           ? "antenna.radiowaves.left.and.right.slash"
                           : "dot.radiowaves.left.and.right")
