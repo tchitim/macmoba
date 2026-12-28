@@ -847,6 +847,10 @@ RDP 已對真的 Windows AD server 驗證過（連線／畫面／滑鼠／鍵盤
     關掉 MultiExec 時只有後者恢復；鎖定 vault 也會關掉 MultiExec。
     另外斷線的 pane 永遠不寫（沒有東西可寫），但**仍然留在清單裡**，這樣重連之後
     你之前的選擇還在。
+    **終端機自己送出的東西不廣播**（#12）：查詢回覆、滑鼠、焦點事件只回原 pane，否則
+    旁邊的 zsh 會冒出 `35;41;24M` 這種雜訊。SwiftTerm 在引擎層就分得出來源；libghostty
+    只有一個輸出回呼，所以由 `BroadcastFilter` 解析位元組。單獨的 Esc 要等 50 ms 才能
+    確定不是回覆的開頭，等的只有其他 pane，原 pane 一律立刻收到。
     被排除的 pane 右上角會出現一個橘色圖示（只在 broadcast 開著時），點一下就加回來。
     實測（改 node 測試伺服器記下**每個 shell 實際收到什麼**，MM_RX_LOG）：
     broadcast 關 → 只有 shell3 收到；開 → shell1/2/3 都收到；

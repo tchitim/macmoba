@@ -73,7 +73,7 @@ final class LocalTerminalTab: NSObject, ObservableObject, Identifiable {
                            ws_xpixel: 0, ws_ypixel: 0)
         }
 
-        engine.engineOnInput = { [weak self] data in
+        engine.engineOnInput = { [weak self] data, _ in
             guard let self else { return }
             if self.handleKeyAtDeadShell(Array(data)) { return }
             self.process.send(data: data)

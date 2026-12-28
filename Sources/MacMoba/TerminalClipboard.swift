@@ -370,6 +370,15 @@ enum TerminalClipboard {
 /// SSH panes. `LocalProcessTerminalView` is a separate SwiftTerm subclass, so
 /// the same overrides are repeated below rather than shared by inheritance.
 final class ClipboardTerminalView: TerminalView {
+    /// What the terminal says on its own account: answers to queries, mouse
+    /// and focus reports. Typing and pasting call the delegate directly.
+    override func send(source: Terminal, data: ArraySlice<UInt8>) {
+        guard let engine = terminalDelegate as? SwiftTermEngine else {
+            return super.send(source: source, data: data)
+        }
+        engine.engineOnInput?(data, .terminal)
+    }
+
     /// Clicking a terminal must point the keyboard at it.
     ///
     /// AppKit does not move first responder on a click by itself, and
@@ -592,7 +601,7 @@ final class ClipboardMenuTarget: NSObject {
     /// The same route a keystroke takes, so it reaches a PTY or an SSH
     /// connection without this needing to know which.
     func sendAsInput(_ text: String) {
-        engine.engineOnInput?(ArraySlice(Array(text.utf8)))
+        engine.engineOnInput?(ArraySlice(Array(text.utf8)), .user)
     }
 
     init(engine: any TerminalEngineView) {

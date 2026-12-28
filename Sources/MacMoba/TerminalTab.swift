@@ -27,7 +27,11 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     /// Everything else goes through here, so the engine can be swapped.
     let engine: any TerminalEngineView
 
-    @Published var state: State = .connecting
+    @Published var state: State = .connecting {
+        didSet { broadcastFilter.reset() }
+    }
+    /// What of this pane's output the rest of the broadcast group may have.
+    var broadcastFilter = BroadcastFilter()
     /// This pane rang the bell or resumed after silence while nobody was
     /// looking (cmux-style attention). Cleared when the pane gains focus.
     @Published private(set) var needsAttention = false
@@ -681,7 +685,7 @@ extension TerminalTab {
     /// events without this file naming its types.
     @MainActor
     func wireEngine() {
-        engine.engineOnInput = { [weak self] data in
+        engine.engineOnInput = { [weak self] data, source in
             guard let self else { return }
             var bytes = Data(data)
             Task { @MainActor in
@@ -707,7 +711,7 @@ extension TerminalTab {
                     }
                 }
                 if let app = self.app, app.broadcastInput {
-                    app.broadcastWrite(bytes, from: self.id)
+                    app.broadcastWrite(bytes, source: source, from: self)
                 } else {
                     self.connection?.write(bytes)
                 }

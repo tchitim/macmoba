@@ -19,8 +19,11 @@ final class AppState: ObservableObject {
     /// window you clicked in, not every window you have open.
     @Published var broadcastInput = false {
         didSet {
-            guard oldValue, !broadcastInput else { return }
-            for pane in broadcastCandidates { pane.broadcastMembership.broadcastEnded() }
+            guard oldValue != broadcastInput else { return }
+            for pane in broadcastCandidates {
+                pane.broadcastFilter.reset()
+                if !broadcastInput { pane.broadcastMembership.broadcastEnded() }
+            }
         }
     }
     // Both funnel into the banner queue (P0-3): every existing call site that
@@ -780,14 +783,27 @@ final class AppState: ObservableObject {
 
     /// Send the same input to every pane in the group, across all windows.
     ///
-    /// `origin` is the pane being typed into. When it is out of the group its
-    /// keystrokes reach it alone; see BroadcastPolicy.
-    func broadcastWrite(_ bytes: Data, from origin: UUID? = nil) {
+    /// `origin` is the pane being typed into. It gets everything, at once. The
+    /// others get what the user did, not what the terminal said by itself.
+    /// When it is out of the group nothing goes further; see BroadcastPolicy.
+    func broadcastWrite(_ bytes: Data, source: TerminalInputSource, from origin: TerminalTab) {
+        if origin.state == .connected { origin.connection?.write(bytes) }
+        let before = origin.broadcastFilter.waiting
+        passOn(origin.broadcastFilter.feed(Array(bytes), from: source), from: origin)
+        guard let wait = origin.broadcastFilter.waiting, wait != before else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + BroadcastFilter.patience) { [weak self, weak origin] in
+            guard let self, let origin, origin.broadcastFilter.waiting == wait else { return }
+            self.passOn(origin.broadcastFilter.giveUp(), from: origin)
+        }
+    }
+
+    private func passOn(_ bytes: [UInt8], from origin: TerminalTab) {
+        guard !bytes.isEmpty else { return }
         let candidates = broadcastCandidates
-        let ids = BroadcastPolicy.targets(typedIn: origin,
+        let ids = BroadcastPolicy.targets(typedIn: origin.id,
                                           panes: candidates.map(\.broadcastPane))
-        for pane in candidates where ids.contains(pane.id) {
-            pane.connection?.write(bytes)
+        for pane in candidates where pane.id != origin.id && ids.contains(pane.id) {
+            pane.connection?.write(Data(bytes))
         }
     }
 
