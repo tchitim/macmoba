@@ -46,6 +46,10 @@ public protocol RemoteFileService: AnyObject {
     /// Resolve a path to its absolute form; "." means "where am I".
     func realpath(_ path: String) async throws -> String
     func list(_ path: String) async throws -> [SFTPItem]
+    /// A listing that owns up to what it may have missed; see UploadCheck.
+    func listForUpload(_ path: String) async throws -> RemoteListing
+    /// What `path` is, following links. Throws only when the connection fails.
+    func kind(of path: String) async throws -> RemoteKind
     func mkdir(_ path: String) async throws
     func removeFile(_ path: String) async throws
     func removeDirectoryRecursively(_ path: String) async throws
@@ -84,6 +88,10 @@ public protocol RemoteFileService: AnyObject {
 public extension RemoteFileService {
     var supportsPermissions: Bool { false }
     var isConnected: Bool { true }
+    func listForUpload(_ path: String) async throws -> RemoteListing {
+        RemoteListing(items: try await list(path))
+    }
+    func kind(of path: String) async throws -> RemoteKind { .unknown }
     func whenDisconnected(_ body: @escaping @Sendable () -> Void) {}
     func setPermissions(_ path: String, mode: UInt32) async throws {
         throw SFTPError.unsupported("changing permissions")
@@ -92,6 +100,15 @@ public extension RemoteFileService {
 
 extension SFTPClient: RemoteFileService {
     public var supportsPermissions: Bool { true }
+
+    public func kind(of path: String) async throws -> RemoteKind {
+        do {
+            guard let mode = try await stat(path).permissions else { return .unknown }
+            return mode & 0o170000 == 0o040000 ? .directory : .file
+        } catch SFTPError.status(let code, _) {
+            return code == 2 ? .missing : .unknown
+        }
+    }
 }
 
 extension FTPClient: RemoteFileService {}

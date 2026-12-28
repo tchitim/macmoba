@@ -215,9 +215,8 @@ struct SFTPFileTable: NSViewRepresentable {
                 if let url = item.item as? URL { urls.append(url) }
             }
             guard !urls.isEmpty else { return false }
-            Task { @MainActor in
-                let destination = targetFolder.map { model.remotePathForDrag($0) }
-                model.uploadItems(urls, destination: destination)
+            MainActor.assumeIsolated {
+                model.upload(urls, to: model.uploadTarget(into: targetFolder))
             }
             return true
         }

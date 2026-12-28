@@ -269,6 +269,10 @@ struct TerminalPane: View {
     @ObservedObject var tab: SessionTab
 
     var body: some View {
+        content.overlay(alignment: .bottom) { UploadStatusBar(queue: tab.uploads) }
+    }
+
+    @ViewBuilder private var content: some View {
         // Takes over the whole tab: two file lists plus their buttons do not
         // fit beside a terminal at any useful width.
         if tab.showTransfer, tab.supportsTransfer, let panes = tab.transferPair {
@@ -455,17 +459,18 @@ struct PaneLeafView: View {
                     HStack(spacing: 1) {
                         if supportsSFTPDrop {
                             dropZone("Upload via SFTP", icon: "arrow.up.doc",
-                                     hover: $dropHoverSFTP) { urls in
+                                     hover: $dropHoverSFTP) {
                                 // The SFTP panel follows the focused pane, so
                                 // focus the drop target before uploading.
                                 tab.focusedPaneID = pane.id
-                                tab.sftpBrowser().uploadItems(urls)
+                                let target = tab.sftpBrowser().uploadTarget()
+                                return { target.model.upload($0, to: target) }
                             }
                         }
                         dropZone("Send via ZMODEM", icon: "arrow.up.circle",
-                                 hover: $dropHoverZModem) { urls in
+                                 hover: $dropHoverZModem) {
                             // ZMODEM moves one file per transfer.
-                            if let first = urls.first { pane.sendFileViaZModem(first) }
+                            { if let first = $0.first { pane.sendFileViaZModem(first) } }
                         }
                     }
                     .background(Color.black.opacity(0.45))
@@ -562,9 +567,11 @@ struct PaneLeafView: View {
 
     /// One landing zone of the drop overlay. Its own drop target, so during
     /// the drag the two halves choose the transfer without a dialog after.
+    /// `begin` runs at the drop; what it returns gets the files, which arrive
+    /// a moment later.
     private func dropZone(_ title: String, icon: String,
                           hover: Binding<Bool>,
-                          action: @escaping ([URL]) -> Void) -> some View {
+                          begin: @escaping () -> ([URL]) -> Void) -> some View {
         VStack(spacing: 6) {
             Image(systemName: icon).font(.title2)
             Text(title).font(.callout)
@@ -574,6 +581,7 @@ struct PaneLeafView: View {
         .background(hover.wrappedValue ? Color.accentColor.opacity(0.55) : .clear)
         .contentShape(Rectangle())
         .onDrop(of: [.fileURL], isTargeted: hover) { providers in
+            let action = begin()
             loadFileURLs(from: providers) { urls in
                 guard !urls.isEmpty else { return }
                 action(urls)

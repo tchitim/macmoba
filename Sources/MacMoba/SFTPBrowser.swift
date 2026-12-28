@@ -25,6 +25,7 @@ final class SFTPBrowserModel: ObservableObject {
     /// network cannot reach and sits on "Connecting…".
     let jumps: [SessionConfig]
     let hostKeys: HostKeyVerification?
+    let uploads: UploadQueue
     @Published var state: State = .connecting
     @Published var path = "/"
     @Published var pathField = "/"
@@ -130,8 +131,9 @@ final class SFTPBrowserModel: ObservableObject {
     private var editWatchTimer: Timer?
 
     init(config: SessionConfig, jumps: [SessionConfig] = [],
-         hostKeys: HostKeyVerification? = nil) {
+         hostKeys: HostKeyVerification? = nil, uploads: UploadQueue) {
         self.config = config
+        self.uploads = uploads
         self.jumps = jumps
         self.hostKeys = hostKeys
         let stored = UserDefaults.standard.string(forKey: "transferSortKey")
@@ -152,8 +154,11 @@ final class SFTPBrowserModel: ObservableObject {
             Task { await load(path) }
             return
         }
+        // The panel appearing and a drop on the terminal can both ask.
+        guard connectingIn != generation else { return }
         state = .connecting
         let startedIn = generation
+        connectingIn = startedIn
         Task {
             do {
                 let client: RemoteFileService = config.sessionKind == .ftp
@@ -168,8 +173,10 @@ final class SFTPBrowserModel: ObservableObject {
                     return
                 }
                 self.client = client
+                connectingIn = nil
                 watch(client)
                 let home = try await client.realpath(".")
+                self.home = home
                 self.state = .ready
                 // No second reconnect from here: a server that drops every
                 // new connection must end in an error, not a loop.
@@ -179,9 +186,11 @@ final class SFTPBrowserModel: ObservableObject {
                 if attempts > 1, self.client == nil {
                     try? await Task.sleep(nanoseconds: 3_000_000_000)
                     guard startedIn == generation, self.client == nil else { return }
+                    connectingIn = nil
                     self.start(resuming: resumePath, attempts: attempts - 1)
                     return
                 }
+                connectingIn = nil
                 self.state = .failed("\(error)")
             }
         }
@@ -189,13 +198,37 @@ final class SFTPBrowserModel: ObservableObject {
 
     /// Bumped by `close()`, so a connect or reconnect that was in flight when
     /// the panel was closed can tell, and not bring it back to life.
-    private var generation = 0
+    private(set) var generation = 0
+    /// The generation a connection is being made for, if one is.
+    private var connectingIn: Int?
+    /// The folder a new connection starts in.
+    private(set) var home: String?
+    /// False until `path` is a folder the server has shown us.
+    private var hasListed = false
+
+    /// The connection, once it can be used.
+    var connectedService: RemoteFileService? { state == .ready ? client : nil }
+
+    var hostName: String {
+        let target = config.username.isEmpty ? config.host : "\(config.username)@\(config.host)"
+        return config.name.isEmpty ? target : "\(config.name) (\(target))"
+    }
+
+    func connectIfNeeded() {
+        if client == nil { start() }
+    }
+
+    func reconnect(from lost: RemoteFileService) {
+        replaceLostConnection(lost, resuming: path)
+    }
+
     /// When the current connection was made. One that is lost again within
     /// moments is not reconnected in the background: a server that drops every
     /// new connection must end in an error, not a loop.
     private var connectedAt = Date.distantPast
 
     func close() {
+        uploads.cancelAll(for: self)
         generation += 1
         editWatchTimer?.invalidate()
         editWatchTimer = nil
@@ -401,6 +434,7 @@ final class SFTPBrowserModel: ObservableObject {
             let resolved = try await client.realpath(newPath)
             let listed = try await client.list(resolved)
             path = resolved
+            hasListed = true
             pathField = resolved
             unsorted = listed
             resort()
@@ -513,26 +547,6 @@ final class SFTPBrowserModel: ObservableObject {
         }
     }
 
-    /// Bytes of a local folder, for sizing an upload before it starts.
-    ///
-    /// Symlinks are skipped to match what the upload sends, and any file that
-    /// cannot be measured is simply left out — a total that is slightly low
-    /// makes the bar finish early, which is better than refusing to show one.
-    static func localTreeSize(_ url: URL) -> UInt64? {
-        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]
-        guard let walker = FileManager.default.enumerator(
-            at: url, includingPropertiesForKeys: keys,
-            options: [.skipsHiddenFiles]) else { return nil }
-        var total: UInt64 = 0
-        for case let file as URL in walker {
-            guard let values = try? file.resourceValues(forKeys: Set(keys)),
-                  values.isSymbolicLink != true, values.isRegularFile == true,
-                  let size = values.fileSize else { continue }
-            total += UInt64(size)
-        }
-        return total > 0 ? total : nil
-    }
-
     // MARK: - In-panel drag (move)
 
     func remotePathForDrag(_ item: SFTPItem) -> String {
@@ -606,30 +620,27 @@ final class SFTPBrowserModel: ObservableObject {
         }
     }
 
-    /// Backing for drop-in from Finder: uploads files and folders into
-    /// `destination` (defaults to the current directory).
-    func uploadItems(_ urls: [URL], destination: String? = nil) {
-        guard let client, !urls.isEmpty else { return }
-        let destDir = destination ?? path
-        for url in urls {
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { continue }
-            let remote = join(destDir, url.lastPathComponent)
-            if isDir.boolValue {
-                startTransfer(.upload, name: url.lastPathComponent, total: nil) { transfer in
-                    // Local tree, so the size costs no round trips.
-                    if let total = Self.localTreeSize(url) {
-                        await MainActor.run { transfer.setTotal(total) }
-                    }
-                    try await client.uploadDirectory(localURL: url, to: remote) { file, done, _ in
-                        Task { @MainActor in transfer.updateTree(file: file, fileDone: done) }
-                    }
-                }
-            } else {
-                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? UInt64) ?? nil
-                startTransfer(.upload, name: url.lastPathComponent, total: size) { transfer in
-                    try await client.upload(localURL: url, to: remote) { done, total in
-                        Task { @MainActor in transfer.updateFile(done: done, total: total) }
+    /// Where something dropped now would go: a folder in the list, or the one
+    /// being shown. Take it at the drop, not when the file names arrive.
+    func uploadTarget(into folder: SFTPItem? = nil) -> UploadTarget {
+        UploadTarget(self, directory: folder.map(remotePathForDrag) ?? (hasListed ? path : nil))
+    }
+
+    /// Every upload from this Mac except saving an edited file, which is meant
+    /// to replace the original and never asks.
+    func upload(_ urls: [URL], to target: UploadTarget) {
+        uploads.add(urls, to: target)
+    }
+
+    /// Send something the upload queue has checked.
+    func startUpload(_ root: UploadRoot, on service: RemoteFileService) -> SFTPTransfer {
+        startTransfer(.upload, name: root.name, total: root.totalSize) { transfer in
+            try await root.send(to: service) { file, done, total in
+                Task { @MainActor in
+                    if root.isFolder {
+                        transfer.updateTree(file: file, fileDone: done)
+                    } else {
+                        transfer.updateFile(done: done, total: total)
                     }
                 }
             }
@@ -637,12 +648,13 @@ final class SFTPBrowserModel: ObservableObject {
     }
 
     func upload() {
+        let target = uploadTarget()
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
-        uploadItems(panel.urls)
+        upload(panel.urls, to: target)
     }
 
     // MARK: - Helpers
@@ -879,12 +891,13 @@ struct SFTPBrowserView: View {
             $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
         }
         guard !fileProviders.isEmpty, model.state == .ready else { return false }
+        let target = model.uploadTarget()
         Task {
             var urls: [URL] = []
             for provider in fileProviders {
                 if let url = await Self.loadFileURL(provider) { urls.append(url) }
             }
-            model.uploadItems(urls)
+            model.upload(urls, to: target)
         }
         return true
     }
@@ -1008,13 +1021,13 @@ struct SFTPBrowserView: View {
             $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
         }
         guard !fileProviders.isEmpty, model.state == .ready else { return false }
-        let destination = model.remotePathForDrag(folder)
+        let target = model.uploadTarget(into: folder)
         Task {
             var urls: [URL] = []
             for provider in fileProviders {
                 if let url = await Self.loadFileURL(provider) { urls.append(url) }
             }
-            model.uploadItems(urls, destination: destination)
+            model.upload(urls, to: target)
         }
         return true
     }

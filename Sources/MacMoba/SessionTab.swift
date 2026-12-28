@@ -165,6 +165,25 @@ final class SessionTab: ObservableObject, Identifiable {
     /// hold panes on several machines, and each needs its own SFTP connection.
     private var sftpModels: [String: SFTPBrowserModel] = [:]
 
+    /// Uploads on their way to the servers of this tab.
+    private(set) lazy var uploads: UploadQueue = {
+        let queue = UploadQueue()
+        let app = self.app
+        queue.window = { [weak self] in
+            guard let self else { return nil }
+            return self.app?.windows.first { $0.tabs.contains { $0 === self } }?.hostWindow
+        }
+        // Not through self: closing the tab is one of the things to report.
+        queue.notify = { [weak app] message, isError in
+            if isError { app?.lastError = message } else { app?.infoMessage = message }
+        }
+        queue.isShowing = { [weak self] model in
+            guard let self, self.isFileBrowserOnly || self.showFiles else { return false }
+            return self.sftpBrowser() === model
+        }
+        return queue
+    }()
+
     init(config: SessionConfig, app: AppState) {
         self.config = config
         self.app = app
@@ -713,6 +732,7 @@ final class SessionTab: ObservableObject, Identifiable {
         if let newRoot = Self.removing(root, paneID: content.id) {
             root = newRoot
         }
+        cancelOrphanedUploads()
         if focusedPaneID == content.id {
             focusedPaneID = Self.contents(root).first?.id
         }
@@ -773,9 +793,16 @@ final class SessionTab: ObservableObject, Identifiable {
         if let newRoot = Self.removing(root, paneID: pane.id) {
             root = newRoot
         }
+        cancelOrphanedUploads()
         if focusedPaneID == pane.id { focusedPaneID = Self.contents(root).first?.id }
         settleLayout()
         return true
+    }
+
+    /// An upload still being prepared for a host whose last pane was closed.
+    private func cancelOrphanedUploads() {
+        let hosts = Set(panes.map(\.config.id))
+        for (id, model) in sftpModels where !hosts.contains(id) { uploads.cancelAll(for: model) }
     }
 
     func disconnectAll() {
@@ -886,7 +913,8 @@ final class SessionTab: ObservableObject, Identifiable {
         if let existing = sftpModels[paneConfig.id] { return existing }
         let model = SFTPBrowserModel(config: paneConfig,
                                      jumps: app?.jumpChain(for: paneConfig) ?? [],
-                                     hostKeys: app?.hostKeyVerification)
+                                     hostKeys: app?.hostKeyVerification,
+                                     uploads: uploads)
         sftpModels[paneConfig.id] = model
         // A file-browser tab has no pane to report connect/failure through, so
         // the chip's status dot reads the panel's own state — which only

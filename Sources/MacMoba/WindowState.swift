@@ -63,6 +63,8 @@ final class WindowState: ObservableObject {
     private var fullScreenObserver: NSObjectProtocol?
     private var enterFullScreenObserver: NSObjectProtocol?
     private weak var nsWindow: NSWindow?
+    /// For sheets that belong to this window.
+    var hostWindow: NSWindow? { nsWindow }
 
     /// Give the remote desktop the whole window: sidebar and tab bar hidden,
     /// window in full screen. Only meaningful for VNC/RDP tabs, where the point

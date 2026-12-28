@@ -318,6 +318,8 @@ macmoba hooks install codex     # 印出 config.toml 片段讓你自己貼
 
 **拖到終端機畫面**：SSH 分頁會出現兩個落區——左半 **Upload via SFTP**（上傳到面板目前的目錄），右半 **Send via ZMODEM**。
 
+**同名檔案**：上傳前會先查伺服器。已有同名檔案時會問 Replace／Skip（或全部套用），視窗會寫明主機和完整路徑；全部問完才開始傳，按 Cancel 就完全不傳。資料夾會合併，只問裡面同名的檔案。用 Edit Locally 存檔時不會問。
+
 **ZMODEM**（遠端需 `lrzsz`）：
 
 ```bash

@@ -546,24 +546,46 @@ public actor FTPClient {
     }
 
     public func list(_ path: String) async throws -> [SFTPItem] {
+        let (text, isMLSD) = try await rawListing(path)
+        return FTPProtocol.parseListing(text, isMLSD: isMLSD)
+    }
+
+    public func listForUpload(_ path: String) async throws -> RemoteListing {
+        let (text, isMLSD) = try await rawListing(path)
+        return RemoteListing(items: FTPProtocol.parseListing(text, isMLSD: isMLSD),
+                             gap: FTPProtocol.listingGap(text, isMLSD: isMLSD))
+    }
+
+    /// There is no STAT to ask in FTP, but only a folder can be entered and
+    /// only a file has a SIZE.
+    public func kind(of path: String) async throws -> RemoteKind {
+        try await exclusively {
+            if try await sendCommand("CWD \(path)").isPositive { return .directory }
+            let reply = try await sendCommand("SIZE \(path)")
+            let kind = FTPProtocol.kind(fromSIZE: reply, isSupported: features.contains("SIZE"))
+            // A time proves a file as well as a size does. No time proves nothing.
+            if kind == .unknown, try await sendCommand("MDTM \(path)").code == 213 { return .file }
+            return kind
+        }
+    }
+
+    private func rawListing(_ path: String) async throws -> (text: String, isMLSD: Bool) {
         try await exclusively {
             try await expect("CWD \(path)")
             // MLSD is machine-readable and unambiguous; LIST is whatever the
             // server's `ls` prints, and is only used when MLSD is absent.
             let useMLSD = features.contains("MLSD")
-            let command = useMLSD ? "MLSD" : "LIST -a"
-            do {
+            func read(_ command: String) async throws -> String {
                 let raw = try await withDataConnection(command) { try await self.readAll($0) }
-                let text = String(data: raw, encoding: .utf8)
+                return String(data: raw, encoding: .utf8)
                     ?? String(data: raw, encoding: .isoLatin1) ?? ""
-                return FTPProtocol.parseListing(text, isMLSD: useMLSD)
+            }
+            do {
+                return (try await read(useMLSD ? "MLSD" : "LIST -a"), useMLSD)
             } catch let error as FTPError {
                 // Some servers reject the "-a" and answer 5xx; retry bare.
                 guard case .server = error, !useMLSD else { throw error }
-                let raw = try await withDataConnection("LIST") { try await self.readAll($0) }
-                let text = String(data: raw, encoding: .utf8)
-                    ?? String(data: raw, encoding: .isoLatin1) ?? ""
-                return FTPProtocol.parseListing(text, isMLSD: false)
+                return (try await read("LIST"), false)
             }
         }
     }
