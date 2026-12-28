@@ -23,19 +23,20 @@ final class BroadcastPolicyTests: XCTestCase {
     }
 
     /// The trap: typing into a pane you took OUT of the group must still reach
-    /// that pane, or the terminal appears to ignore you.
+    /// that pane, or the terminal appears to ignore you. And only that pane:
+    /// the others are hosts the user has said this one is not part of.
     func testTypingIntoAnExcludedPaneStillReachesIt() {
         let targets = BroadcastPolicy.targets(
             typedIn: b, panes: [pane(a), pane(b, inGroup: false), pane(c)])
         XCTAssertTrue(targets.contains(b), "your own keystrokes must reach your own terminal")
-        XCTAssertEqual(targets, [a, b, c])
+        XCTAssertEqual(targets, [b])
     }
 
-    /// …but that is the only pane the exception applies to.
+    /// Nor does it reach another pane that is out of the group.
     func testTheExceptionDoesNotLeakToOtherExcludedPanes() {
         let targets = BroadcastPolicy.targets(
             typedIn: b, panes: [pane(a, inGroup: false), pane(b, inGroup: false), pane(c)])
-        XCTAssertEqual(targets, [b, c])
+        XCTAssertEqual(targets, [b])
     }
 
     func testDisconnectedPanesAreNeverWrittenTo() {
@@ -62,6 +63,42 @@ final class BroadcastPolicyTests: XCTestCase {
         let targets = BroadcastPolicy.targets(
             typedIn: nil, panes: [pane(a), pane(b, inGroup: false)])
         XCTAssertEqual(targets, [a])
+    }
+
+    func testADisconnectedExcludedOriginReachesNobody() {
+        XCTAssertEqual(BroadcastPolicy.targets(
+            typedIn: b, panes: [pane(a), pane(b, connected: false, inGroup: false)]), [])
+    }
+
+    // MARK: Membership
+
+    func testAPaneOpenedWhileBroadcastingIsOutUntilItEnds() {
+        var pane = BroadcastMembership(openedWhileBroadcasting: true)
+        XCTAssertFalse(pane.isMember)
+        pane.broadcastEnded()
+        XCTAssertTrue(pane.isMember)
+    }
+
+    func testAPaneTheUserTookOutStaysOut() {
+        var pane = BroadcastMembership()
+        XCTAssertTrue(pane.isMember)
+        pane.toggle()
+        pane.broadcastEnded()
+        XCTAssertFalse(pane.isMember)
+        pane.toggle()
+        XCTAssertTrue(pane.isMember)
+    }
+
+    /// Brought in by hand and then taken out by hand: that is the user's
+    /// choice now, not a leftover of when it was opened.
+    func testANewPaneToggledTwiceCountsAsTakenOut() {
+        var pane = BroadcastMembership(openedWhileBroadcasting: true)
+        pane.toggle()
+        XCTAssertTrue(pane.isMember)
+        pane.toggle()
+        XCTAssertTrue(pane.removedByUser)
+        pane.broadcastEnded()
+        XCTAssertFalse(pane.isMember)
     }
 
     // MARK: Status

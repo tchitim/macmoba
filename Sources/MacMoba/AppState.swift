@@ -17,7 +17,12 @@ final class AppState: ObservableObject {
     /// Arranging the panes when this comes on is done by the window that owns
     /// the toolbar button (see ContentView), not here: it should tidy the
     /// window you clicked in, not every window you have open.
-    @Published var broadcastInput = false
+    @Published var broadcastInput = false {
+        didSet {
+            guard oldValue, !broadcastInput else { return }
+            for pane in broadcastCandidates { pane.broadcastMembership.broadcastEnded() }
+        }
+    }
     // Both funnel into the banner queue (P0-3): every existing call site that
     // sets these now produces a non-blocking banner instead of a modal. The
     // property resets itself so the next assignment always fires didSet.
@@ -521,6 +526,8 @@ final class AppState: ObservableObject {
         saveInspectorDrafts()
         for window in windows { window.inspector.forgetSaved() }
         for window in windows { window.closeAllTabs() }
+        // Or it would still be on after unlocking, with nothing to show for it.
+        broadcastInput = false
         for (_, fwd) in activeForwards { fwd.stop() }
         activeForwards.removeAll()
         vault.lock()
@@ -765,11 +772,6 @@ final class AppState: ObservableObject {
         allTabs.filter(\.hasTerminalPanes).flatMap(\.panes)
     }
 
-    /// The panes a keystroke actually reaches — connected, and still ticked.
-    var broadcastTargets: [TerminalTab] {
-        broadcastCandidates.filter { $0.state == .connected && $0.receivesBroadcast }
-    }
-
     /// True when the user has taken something out of the group, so the UI can
     /// say the broadcast is no longer going everywhere.
     var broadcastIsPartial: Bool {
@@ -778,15 +780,54 @@ final class AppState: ObservableObject {
 
     /// Send the same input to every pane in the group, across all windows.
     ///
-    /// `origin` is the pane being typed into. It always receives its own
-    /// keystrokes even when it has been taken out of the group — a terminal
-    /// that ignores your typing is not a feature.
+    /// `origin` is the pane being typed into. When it is out of the group its
+    /// keystrokes reach it alone; see BroadcastPolicy.
     func broadcastWrite(_ bytes: Data, from origin: UUID? = nil) {
         let candidates = broadcastCandidates
         let ids = BroadcastPolicy.targets(typedIn: origin,
                                           panes: candidates.map(\.broadcastPane))
         for pane in candidates where ids.contains(pane.id) {
             pane.connection?.write(bytes)
+        }
+    }
+
+    // MARK: - Macros
+
+    private func pane(_ id: UUID) -> SessionTab.PaneContent? {
+        for tab in allTabs {
+            if let found = SessionTab.contents(tab.root).first(where: { $0.id == id }) { return found }
+        }
+        return nil
+    }
+
+    /// Who a macro fired at this pane would reach right now.
+    func macroTarget(focus id: UUID) -> MacroTarget {
+        let focus: MacroFocus?
+        switch pane(id) {
+        case .terminal: focus = .terminal(id)
+        case .localShell(let shell): focus = .localShell(id, isRunning: shell.state == .connected)
+        case .vnc, .rdp, .web: focus = .other
+        case nil: focus = nil
+        }
+        return MacroTarget.resolve(focus: focus, broadcasting: broadcastInput,
+                                   panes: broadcastCandidates.map(\.broadcastPane))
+    }
+
+    func macroTargetNames(_ target: MacroTarget) -> [String] {
+        switch target {
+        case .localShell: return ["Local shell on this Mac"]
+        case .terminals(let ids):
+            return ids.compactMap { pane($0)?.terminal?.config }
+                .map { "\($0.username)@\($0.host):\($0.port)" }
+        case .none: return []
+        }
+    }
+
+    func sendMacro(_ keystrokes: String, to target: MacroTarget) {
+        switch target {
+        case .localShell(let id): pane(id)?.localShell?.sendMacro(keystrokes)
+        case .terminals(let ids): for id in ids { pane(id)?.terminal?.sendMacro(keystrokes) }
+        case .none: break
         }
     }
 

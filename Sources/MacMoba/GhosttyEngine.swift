@@ -347,8 +347,6 @@ final class GhosttyEngine: NSObject, TerminalEngineView {
 
     func engineFeed(_ bytes: ArraySlice<UInt8>) { session.receive(Data(bytes)) }
 
-    func engineSendText(_ text: String) { _ = surfaceState.surface?.sendText(text) }
-
     var engineGrid: (cols: Int, rows: Int) { engineMeasuredGrid ?? (80, 24) }
 
     /// Nil until the surface has reached a window and measured itself.

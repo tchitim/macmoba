@@ -530,42 +530,44 @@ final class WindowState: ObservableObject {
 
     // MARK: - Macros
 
-    /// Type a macro into this window's focused terminal. Goes through the
-    /// terminal view's send path rather than straight to the connection, so a
-    /// macro obeys MultiExec broadcast exactly like typing it by hand would.
+    /// Send a macro to this window's focused pane, and to the rest of the
+    /// broadcast group when that pane is in it. Never to another pane instead:
+    /// see MacroTarget.
     func runMacro(_ macro: MacroConfig) {
-        guard let tab = selectedTab else {
+        guard let focused = selectedTab?.focusedContent else {
             app.lastError = "Open a terminal tab first — a macro types into the focused terminal."
             return
         }
-        let keystrokes = macro.keystrokes
-        guard !keystrokes.isEmpty else { return }
-        if let local = tab.localTerminal {
-            local.engine.engineSendText(keystrokes)
+        guard !macro.keystrokes.isEmpty else { return }
+        let target = app.macroTarget(focus: focused.id)
+        guard target != .none else {
+            app.lastError = "“\(macro.name)” needs a connected terminal. Click one and try again."
             return
         }
-        guard let pane = tab.focusedPane, pane.state == .connected else {
-            app.lastError = "“\(macro.name)” needs a connected terminal."
+        // One shortcut reaching a whole fleet deserves a look at the list
+        // first, unless the user has said not to ask. Lines that run although
+        // Return is off are asked about every time, even for one pane.
+        guard macro.runsDespiteReturnOff
+                || (target.count > 1 && app.confirmBroadcastMacros) else {
+            app.sendMacro(macro.keystrokes, to: target)
             return
         }
-        // One keystroke reaching a whole fleet deserves a look at the list
-        // first. Only worth asking when broadcast actually widens the blast
-        // radius — with a single session it changes nothing. Targets span every
-        // window, because that is where broadcast sends.
-        let targets = app.broadcastTargets
-        if app.broadcastInput, app.confirmBroadcastMacros, targets.count > 1 {
-            MacroBroadcastPrompt.confirm(
-                macro: macro,
-                targets: targets,
-                window: pane.engine.engineView.window,
-                onSuppress: { [weak app] in app?.confirmBroadcastMacros = false }
-            ) { [weak pane] confirmed in
-                guard confirmed, let pane else { return }
-                pane.engine.engineSendText(keystrokes)
+        MacroPrompt.confirm(
+            macro: macro,
+            targets: app.macroTargetNames(target),
+            window: focused.terminal?.engine.engineView.window
+                ?? focused.localShell?.engine.engineView.window,
+            onSuppress: { [weak app] in app?.confirmBroadcastMacros = false }
+        ) { [weak app] confirmed in
+            guard confirmed, let app else { return }
+            // Asked again about the same pane, not whichever has the focus by
+            // now: only the panes that were listed may receive it.
+            guard app.macroTarget(focus: focused.id) == target else {
+                app.lastError = "“\(macro.name)” was not sent: the sessions changed while it was waiting for your answer."
+                return
             }
-            return
+            app.sendMacro(macro.keystrokes, to: target)
         }
-        pane.engine.engineSendText(keystrokes)
     }
 }
 

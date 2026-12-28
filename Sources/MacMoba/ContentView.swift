@@ -486,7 +486,7 @@ struct PaneLeafView: View {
                     // looking at.
                     if app.broadcastInput {
                         Button {
-                            pane.receivesBroadcast.toggle()
+                            pane.broadcastMembership.toggle()
                         } label: {
                             Image(systemName: pane.receivesBroadcast
                                   ? "antenna.radiowaves.left.and.right"

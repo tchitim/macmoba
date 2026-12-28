@@ -71,7 +71,9 @@ struct SettingsView: View {
                        isOn: $app.confirmBroadcastMacros)
                 Text("Only asked when MultiExec (⇧⌘B) is on and more than one "
                      + "session is connected — a macro then runs on all of them "
-                     + "from a single ⌃⌘n, with no prompt in between.")
+                     + "from a single ⌃⌘n, with no prompt in between. A macro "
+                     + "with several lines and “Press Return after sending” off "
+                     + "always asks, because all but its last line run.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
