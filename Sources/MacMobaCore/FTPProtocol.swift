@@ -134,7 +134,8 @@ public enum FTPProtocol {
                 // cdir/pdir are "." and ".." under another name.
                 if type == "cdir" || type == "pdir" { return nil }
                 isDirectory = type == "dir"
-                isSymlink = type.hasPrefix("os.unix=slink") || type == "link"
+                isSymlink = type.hasPrefix("os.unix=slink") || type.hasPrefix("os.unix=symlink")
+                    || type == "link"
             case "size":
                 attributes.size = UInt64(value)
             case "modify":
@@ -315,6 +316,40 @@ public enum FTPProtocol {
             .compactMap { isMLSD ? parseMLSD($0) : parseUnixListing($0, now: now) }
             // One path component each: no entry may steer a download elsewhere.
             .filter { FileNameCheck.isSafeListedName($0.name) }
+    }
+
+    /// What a listing may have left out.
+    ///
+    /// LIST is `ls` output in whatever dialect the server speaks, and "-a" is
+    /// a request it is free to ignore, so names with a dot are never certain.
+    /// A line that cannot be read hides a name altogether. So does a listing
+    /// with nothing in it, not even ".": some servers take "-a" for the name
+    /// of a file and list that.
+    static func listingGap(_ text: String, isMLSD: Bool) -> RemoteListing.Gap {
+        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        let unread = lines.contains { line in
+            if isMLSD {
+                let type = line.lowercased()
+                return parseMLSD(line) == nil && !type.contains("type=cdir")
+                    && !type.contains("type=pdir") && !line.hasSuffix(" .") && !line.hasSuffix(" ..")
+            }
+            return parseUnixListing(line) == nil && !line.lowercased().hasPrefix("total ")
+                && !line.hasSuffix(" .") && !line.hasSuffix(" ..")
+        }
+        if unread { return .anything }
+        if isMLSD { return .none }
+        let isEmpty = !lines.contains { !$0.lowercased().hasPrefix("total ") }
+        return isEmpty ? .anything : .dotfiles
+    }
+
+    /// 550 means "no such file" only from a server that knows the command, and
+    /// only when it does not go on to give another reason.
+    static func kind(fromSIZE reply: Reply, isSupported: Bool) -> RemoteKind {
+        if reply.code == 213 { return .file }
+        guard reply.code == 550, isSupported else { return .unknown }
+        let text = reply.text.lowercased()
+        let otherReasons = ["denied", "permission", "not allowed", "not a regular", "not a plain", "ascii"]
+        return otherReasons.contains { text.contains($0) } ? .unknown : .missing
     }
 
     /// Which extensions a FEAT reply advertised, upper-cased.

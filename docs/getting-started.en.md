@@ -344,6 +344,8 @@ ASCII crosses automatically in both directions with the usual ⌘C / ⌘V. **Chi
 
 **Drag onto the terminal**: an SSH pane offers two landing zones — **Upload via SFTP** on the left (into the panel's current directory), **Send via ZMODEM** on the right.
 
+**Files that already exist**: the server is checked before an upload starts. For each file that is already there you choose Replace or Skip (or answer for all of them), and the question names the host and the full path. Nothing is sent until every question is answered, and Cancel sends nothing at all. Folders are merged, so only the files inside that clash are asked about. Saving from Edit Locally never asks.
+
 **ZMODEM** (the remote needs `lrzsz`):
 
 ```bash
