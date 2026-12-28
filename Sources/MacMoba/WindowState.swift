@@ -26,7 +26,11 @@ final class WindowState: ObservableObject {
         }
     }
     /// Sidebar selection highlight.
-    @Published var selectedSessionID: String?
+    @Published var selectedSessionID: String? {
+        didSet { if oldValue != selectedSessionID { inspector.select(selectedSessionID) } }
+    }
+    /// Notes and tags being typed in the inspector.
+    let inspector: InspectorModel
     /// The sidebar group whose dashboard the inspector shows (P2-13). Mutually
     /// exclusive with a selected session.
     @Published var selectedGroup: String?
@@ -39,7 +43,10 @@ final class WindowState: ObservableObject {
     @Published var showBatchRun = false
     /// The trailing inspector panel (P1-5); remembered across launches.
     @Published var showInspector: Bool = UserDefaults.standard.bool(forKey: "showInspector") {
-        didSet { UserDefaults.standard.set(showInspector, forKey: "showInspector") }
+        didSet {
+            UserDefaults.standard.set(showInspector, forKey: "showInspector")
+            if !showInspector { inspector.saveNow() }
+        }
     }
 
     /// The document. Unowned because AppState outlives every window: it is the
@@ -48,6 +55,7 @@ final class WindowState: ObservableObject {
 
     init(app: AppState) {
         self.app = app
+        inspector = InspectorModel(app: app)
         app.register(self)
     }
 
@@ -123,6 +131,9 @@ final class WindowState: ObservableObject {
         closeObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification, object: nsWindow, queue: .main
         ) { [weak self] _ in
+            // Right here, not in the Task: by the time that runs this object
+            // may already be gone, and the typed text with it.
+            MainActor.assumeIsolated { self?.inspector.saveNow() }
             Task { @MainActor in
                 guard let self else { return }
                 if let token = self.closeObserver {

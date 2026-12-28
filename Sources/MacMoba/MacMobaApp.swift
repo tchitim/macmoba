@@ -20,6 +20,7 @@ final class MacMobaAppDelegate: NSObject, NSApplicationDelegate {
     private static var pending: [URL] = []
 
     func applicationWillTerminate(_ notification: Notification) {
+        Self.app?.saveInspectorDrafts()
         // Copies of remote files made for previews and edits do not outlive
         // the app.
         ScratchFiles.removeAll()

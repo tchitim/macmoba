@@ -18,11 +18,6 @@ struct SessionInspectorView: View {
     @State private var monitoringSession: SessionConfig?
     @State private var health: Reachability?
     @State private var checkingHealth = false
-    // In-place edits, debounced into the vault so typing a note is not one
-    // encrypt-and-write per keystroke.
-    @State private var notesDraft = ""
-    @State private var tagsDraft = ""
-    @State private var saveDebounce: DispatchWorkItem?
 
     private var session: SessionConfig? {
         guard let id = window.selectedSessionID else { return nil }
@@ -62,10 +57,8 @@ struct SessionInspectorView: View {
         .frame(width: 260)
         .background(.background)
         .onChange(of: window.selectedSessionID) { _ in
-            syncDrafts()
             health = nil
         }
-        .onAppear(perform: syncDrafts)
         .sheet(item: $editingSession) { s in
             SessionEditView(original: s) { app.upsertSession($0) }
         }
@@ -169,20 +162,10 @@ struct SessionInspectorView: View {
                 }
                 Spacer()
             }
-            TextField("Tags", text: $tagsDraft, prompt: Text("tags, comma-separated"))
-                .textFieldStyle(.roundedBorder)
-                .font(.callout)
-                .onChange(of: tagsDraft) { _ in scheduleSave(s) }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Notes").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $notesDraft)
-                    .frame(minHeight: 60, maxHeight: 120)
-                    .font(.callout)
-                    .scrollContentBackground(.hidden)
-                    .background(Color.secondary.opacity(0.07),
-                                in: RoundedRectangle(cornerRadius: 6))
-                    .onChange(of: notesDraft) { _ in scheduleSave(s) }
-            }
+            InspectorTextFields(model: window.inspector, sessionID: s.id)
+                // A new identity per session, so an edit in progress in one
+                // session's field cannot carry over into the next.
+                .id(s.id)
         }
     }
 
@@ -196,15 +179,16 @@ struct SessionInspectorView: View {
             }
             .keyboardShortcut(.defaultAction)
             HStack(spacing: 6) {
-                Button("Edit…") { editingSession = s }
+                Button("Edit…") { editingSession = app.currentSession(id: s.id) }
                     .frame(maxWidth: .infinity)
                 if s.sessionKind.authenticatesOverSSH {
                     Button("Monitor…") { monitoringSession = s }
                         .frame(maxWidth: .infinity)
                 }
                 Button("Duplicate") {
+                    guard let current = app.currentSession(id: s.id) else { return }
                     let copy = SessionDuplicate.copy(
-                        of: s, existingNames: app.data.sessions.map(\.name))
+                        of: current, existingNames: app.data.sessions.map(\.name))
                     app.upsertSession(copy)
                     window.selectedSessionID = copy.id
                     editingSession = copy
@@ -216,29 +200,6 @@ struct SessionInspectorView: View {
     }
 
     // MARK: - plumbing
-
-    private func syncDrafts() {
-        saveDebounce?.cancel()
-        notesDraft = session?.notes ?? ""
-        tagsDraft = SessionSearch.tagString(session?.tags)
-    }
-
-    /// Write tags/notes back 0.8 s after typing stops — live enough to feel in
-    /// place, without an encrypt-and-write per keystroke.
-    private func scheduleSave(_ s: SessionConfig) {
-        saveDebounce?.cancel()
-        let notes = notesDraft, tags = tagsDraft
-        let work = DispatchWorkItem {
-            guard var current = app.data.sessions.first(where: { $0.id == s.id }) else { return }
-            let trimmedNotes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
-            current.notes = trimmedNotes.isEmpty ? nil : trimmedNotes
-            let cleanTags = SessionSearch.normalizedTags(tags)
-            current.tags = cleanTags.isEmpty ? nil : cleanTags
-            app.upsertSession(current)
-        }
-        saveDebounce = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
-    }
 
     /// Manual check. A direct host gets a plain TCP probe; one behind a jump
     /// host is opened THROUGH the chain, because its address only means
@@ -278,6 +239,38 @@ struct SessionInspectorView: View {
                     health = .down(reason: "via jump host: \(error.localizedDescription)")
                     checkingHealth = false
                 }
+            }
+        }
+    }
+}
+
+/// The tags and notes fields. Separate so that typing redraws only these.
+private struct InspectorTextFields: View {
+    @ObservedObject var model: InspectorModel
+    let sessionID: String
+
+    private var draft: InspectorDraft? {
+        model.drafts.current?.sessionID == sessionID ? model.drafts.current : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Tags", text: Binding(
+                get: { draft?.tags ?? "" },
+                set: { model.edit(tags: $0, for: sessionID) }),
+                      prompt: Text("tags, comma-separated"))
+                .textFieldStyle(.roundedBorder)
+                .font(.callout)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Notes").font(.caption).foregroundStyle(.secondary)
+                TextEditor(text: Binding(
+                    get: { draft?.notes ?? "" },
+                    set: { model.edit(notes: $0, for: sessionID) }))
+                    .frame(minHeight: 60, maxHeight: 120)
+                    .font(.callout)
+                    .scrollContentBackground(.hidden)
+                    .background(Color.secondary.opacity(0.07),
+                                in: RoundedRectangle(cornerRadius: 6))
             }
         }
     }
