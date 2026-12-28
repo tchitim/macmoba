@@ -17,7 +17,16 @@ private enum TerminalCallbacks {
         guard let userdata else { return }
         let controller = Unmanaged<TerminalController>.fromOpaque(userdata)
             .takeUnretainedValue()
-        terminalRunOnMain {
+        // Never inline, even when already on the main thread. ghostty wakes
+        // the app from inside `drawFrame`, while it still holds the
+        // renderer's draw mutex (it posts the new scrollbar there). Ticking
+        // at that point handles the mailbox under that mutex, and some of
+        // those messages (the selection autoscroll tick, for one) take the
+        // terminal state mutex. The renderer thread takes the same two in the
+        // opposite order on every scroll, so the two threads deadlock and the
+        // app hangs for good. Ghostty.app defers its tick for this callback
+        // in the same way.
+        terminalRunOnMainNextTurn {
             controller.handleWakeup()
         }
     }

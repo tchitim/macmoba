@@ -73,6 +73,18 @@ GhosttyTerminalTab.init()
 **這個 bug 的形狀值得記著**:libghostty 變成預設引擎之後,貼圖片變成完全沒有反應——
 沒有錯誤、沒有記錄,因為那條路徑從來只存在於 SwiftTerm 的子類別裡。
 
+## 第四個改動:wakeup 不在當場執行 tick
+
+`TerminalController+Callbacks.swift` 的 `wakeup` 原本用 `terminalRunOnMain`,
+已經在主執行緒時會**當場**跑 `ghostty_app_tick`。但 ghostty 會在 `drawFrame`
+裡面、還握著 `draw_mutex` 時呼叫 wakeup(推送 scrollbar 訊息),於是信箱在鎖內
+被處理,而 `selection_scroll_tick` 這類訊息要拿 `renderer_state.mutex`。
+renderer 執行緒在每次捲動時用相反的順序拿這兩把鎖,結果兩邊互等,App 永久卡死
+(3.22,2026-12-25:拖曳選取超出邊緣、同時有輸出時會發生)。
+
+改用 `terminalRunOnMainNextTurn`,和 Ghostty.app 自己的 `DispatchQueue.main.async`
+一致。**升級上游時這一處一定要保留或確認上游已改。**
+
 ## 怎麼驗
 
 ```bash
