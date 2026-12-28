@@ -1,5 +1,48 @@
 # Changelog
 
+## 3.24
+
+**⚠️ Macros with "Press Return after sending" now run immediately.**
+
+Pressing ⌃⌘1 to ⌃⌘9, or choosing the macro from the menu, runs the
+command at once. Until now it could stop at the prompt and wait for you
+to press Return yourself. Check your macros before you use them, and
+untick the option on any command you want to look at first. The question
+before a macro runs on several sessions is still there.
+
+**Macros go where you expect.**
+
+- **A macro goes to the pane you are in.** With a local shell anywhere
+  in the tab, it used to go to that shell instead. A remote desktop or
+  web pane is never typed into; MacMoba says it needs a terminal.
+- **A macro of several lines without "Press Return" always asks first.**
+  Every line but the last runs as soon as it is sent. The question lists
+  which lines run and which one waits.
+- If the sessions change while MacMoba is asking, for example because
+  one disconnects, the macro is cancelled instead of sent.
+
+**MultiExec only reaches the sessions you chose.**
+
+- **A terminal opened while MultiExec is on starts outside the group.**
+  It shows an orange antenna; click it to include that terminal.
+- **Typing in a pane you took out of the group stays in that pane.** It
+  used to go to the whole group as well.
+- **Mouse movements and automatic replies are no longer broadcast.**
+  They showed up in the other panes as text like `35;41;24M`, for
+  example after reconnecting to tmux.
+- **⇧⌘B and the menu now arrange the panes in a grid**, as the toolbar
+  button does.
+- **Panes no longer disappear when MultiExec is turned on.** Local
+  shells, remote desktops and web pages sharing a tab with a terminal
+  vanished from the window while still connected.
+- Locking the vault turns MultiExec off.
+
+**Notes and tags in the Inspector are no longer lost.**
+
+- Text typed just before switching to another session, locking the
+  vault, closing the window or quitting is now saved.
+- An old draft no longer overwrites changes made with Edit….
+
 ## 3.23
 
 - **The app no longer freezes while a terminal is scrolling.** Drawing
