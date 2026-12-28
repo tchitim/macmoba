@@ -279,17 +279,29 @@ An agent running on a remote host cannot reach the local socket, but MacMoba als
 
 Add them in **Library (⌥⌘L) → Macros**. A macro is a piece of text plus a **"press Return after sending"** switch — with it off, the text waits at the prompt for you to confirm, which is what a dangerous command deserves.
 
+**Mind macros with several lines**: every line break is a Return. With "press Return after sending" off, only the **last line** waits at the prompt; every line before it runs at once. MacMoba asks each time before sending one of these, and lists which lines run and which one waits.
+
 The first nine get **⌃⌘1–9** automatically; the rest stay available in the **Macros menu**.
 
-A macro goes through **exactly the same send path as your own typing**, so it obeys MultiExec broadcast. That is deliberate, and it is also why it is dangerous: a macro plus broadcast runs on the whole fleet from one keystroke. MacMoba asks first by default — turn that off under **Settings → General**, "Ask before a macro runs on every connected session".
+A macro goes by **the pane that has the focus**, and nothing else:
+
+- An SSH session or other terminal: it goes there, and while MultiExec is on it follows the broadcast rules below.
+- A local terminal: it goes to that shell only, and is never broadcast.
+- A remote desktop or web page: nothing is sent, and you are told a connected terminal is needed.
+
+A macro obeys MultiExec broadcast. That is deliberate, and it is also why it is dangerous: it runs on the whole fleet from one keystroke. MacMoba asks first by default and lists the sessions — turn that off under **Settings → General**, "Confirm before a macro runs on every session". If the sessions change while it is asking, because one disconnected for example, the macro is cancelled rather than sent.
 
 ### MultiExec (broadcast input)
 
-The **MultiExec** button in the toolbar, or **⇧⌘B**. While it is on, what you type in one pane goes to **every connected terminal in every window**.
+The **MultiExec** button in the toolbar, or **⇧⌘B**. While it is on, what you type in a pane of the group goes to **every connected terminal in the group, in every window**.
 
 **Turning it on gathers the terminal tabs into a grid**, and turning it off hands them back to their own tabs. The reason is simple: **broadcasting to sessions you cannot see** is the thing this feature most needs to avoid.
 
-**Leaving the group**: while broadcasting, each pane shows an antenna button in its top-right corner; clicking it takes that pane out. **The pane you are typing in always receives its own keystrokes** — a terminal that ignores your typing is not a feature, it is a fault.
+**Leaving the group**: while broadcasting, each pane shows an antenna button in its top-right corner; clicking it takes that pane out, and clicking again brings it back. A pane that is out is out in both directions: it does not hear the others, and what you type in it goes **to that pane only**.
+
+**A terminal opened while broadcasting starts outside the group**, including one split off inside the grid. It shows an orange antenna and an orange border; click the antenna to include it.
+
+When MultiExec is turned off, panes that were out only because they were opened during it go back to being included; panes you took out stay out. **Locking the vault turns MultiExec off too.**
 
 When something has been taken out, the toolbar icon changes to the **struck-through** antenna, so you can see this broadcast is not going everywhere.
 

@@ -1037,9 +1037,7 @@ struct MacroEditView: View {
                         .font(.system(.body, design: .monospaced))
                         .frame(minHeight: 140)
                     Toggle("Press Return after sending", isOn: $sendReturn)
-                    Text(sendReturn
-                         ? "Runs immediately in the focused terminal. Every line is its own command."
-                         : "Types the text and stops, so you can check it before pressing Return.")
+                    Text(returnNote)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1062,6 +1060,20 @@ struct MacroEditView: View {
         }
         .frame(width: 460, height: 430)
         .onAppear(perform: load)
+    }
+
+    private var returnNote: String {
+        if sendReturn {
+            return "Runs immediately in the focused terminal. Every line is its own command."
+        }
+        let macro = MacroConfig(name: name, command: command, sendReturn: false)
+        guard macro.runsDespiteReturnOff else {
+            return "Types the text and stops, so you can check it before pressing Return."
+        }
+        return (macro.lineLeftAtPrompt == nil
+                ? "The text ends with a line break, so every line runs immediately, even with this off."
+                : "Only the last line waits at the prompt. Every line before it runs immediately, even with this off.")
+            + " You are asked each time before it is sent."
     }
 
     private func load() {

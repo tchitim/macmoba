@@ -31,9 +31,11 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
     /// This pane rang the bell or resumed after silence while nobody was
     /// looking (cmux-style attention). Cleared when the pane gains focus.
     @Published private(set) var needsAttention = false
-    /// Whether MultiExec writes to this pane. On by default, so switching
-    /// broadcast on behaves as it always has until something is unticked.
-    @Published var receivesBroadcast = true
+    /// Whether MultiExec writes to this pane. In by default, except when it is
+    /// opened while broadcasting: it is then not in the grid, and typing into
+    /// a host nobody is looking at has to be asked for.
+    @Published var broadcastMembership: BroadcastMembership
+    var receivesBroadcast: Bool { broadcastMembership.isMember }
     @Published var title: String
 
     /// Set by SessionTab: fired when this pane's terminal view gains focus.
@@ -102,6 +104,7 @@ final class TerminalTab: NSObject, ObservableObject, Identifiable {
         self.config = config
         self.app = app
         self.title = config.name
+        self.broadcastMembership = BroadcastMembership(openedWhileBroadcasting: app.broadcastInput)
         if TerminalDefaults.usesGhosttyEngine() {
             self.termView = nil
             self.engine = GhosttyEngine()
@@ -758,6 +761,15 @@ extension TerminalTab {
                 NSApp.requestUserAttention(.informationalRequest)
             }
         }
+    }
+
+    /// Write a macro to this pane and to no other. Straight to the connection:
+    /// through the engine it would arrive as a paste, whose line breaks bash
+    /// and zsh do not run, and MultiExec would send it on to other panes.
+    @MainActor
+    func sendMacro(_ keystrokes: String) {
+        guard state == .connected else { return }
+        connection?.write(Data(keystrokes.utf8))
     }
 
     /// This pane as the broadcast rules see it.

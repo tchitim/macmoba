@@ -142,6 +142,13 @@ final class LocalTerminalTab: NSObject, ObservableObject, Identifiable {
         }
     }
 
+    /// Write a macro to this shell's PTY. Not through the engine, for the same
+    /// reason as TerminalTab.sendMacro.
+    func sendMacro(_ keystrokes: String) {
+        guard state == .connected else { return }
+        process.send(data: ArraySlice(keystrokes.utf8))
+    }
+
     func disconnect() {
         process.terminate()
         state = .closed("closed")
